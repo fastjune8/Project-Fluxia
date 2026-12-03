@@ -203,6 +203,11 @@ namespace Lumen
                 case 'W': { var x = New(DeviceKind.Mass, 0, true); x.gravity = Device.WhiteHole; return x; }
                 case 'w': { var x = New(DeviceKind.Mass); x.gravity = Device.WhiteHole; return x; }
                 case 'X': { var x = New(DeviceKind.Mass, 0, true); x.gravity = Device.Exotic; return x; }
+                case 'S': { var x = New(DeviceKind.Mass, 0, true); x.gravity = Device.Star; return x; }
+                case '}': { var x = Src(0); x.fan = true; return x; }
+                case 'A': { var x = Src(2); x.fan = true; return x; }
+                case '{': { var x = Src(4); x.fan = true; return x; }
+                case 'Y': { var x = Src(6); x.fan = true; return x; }
                 case 'x': { var x = New(DeviceKind.Mass); x.gravity = Device.Exotic; return x; }
                 case '%': return New(DeviceKind.Grate);
                 case 'T': return New(DeviceKind.RecordPanel);
@@ -314,6 +319,28 @@ namespace Lumen
 
             switch (d.kind)
             {
+                case DeviceKind.Source when d.fan:
+                {
+                    // 천체 광원 (별·퀘이사): 떠 있는 빛의 구. 받침 고리의 세 눈금이 빛나는 세 방향을 가리킨다.
+                    Art.Prim(PrimitiveType.Cylinder, root, new Vector3(0, 0.05f, 0), new Vector3(0.62f, 0.05f, 0.62f), Art.Mat(Art.DarkMetal, 0.4f, 0.6f), "Base");
+                    var piv = new GameObject("Body").transform;
+                    piv.SetParent(root, false);
+                    piv.localPosition = new Vector3(0, 0.55f, 0);
+                    d.glowMat = Art.NewMat(Color.white, 0f, 0.6f, Art.Warm * 3f);
+                    Art.Prim(PrimitiveType.Sphere, piv, Vector3.zero, Vector3.one * 0.32f, d.glowMat, "Core");
+                    var halo = Art.Prim(PrimitiveType.Quad, piv, Vector3.zero, Vector3.one * 1.5f,
+                        Art.Additive("fan_halo", Art.SoftDot(), Art.Warm * 1.6f), "Halo");
+                    halo.AddComponent<Billboard>();
+                    var tickMat = Art.Mat(Art.Warm, 0f, 0.5f, Art.Warm * 1.5f, "fan_tick");
+                    for (int k = -1; k <= 1; k++)
+                    {
+                        var v = Dir8.V[Dir8.Wrap(d.orient + k)];
+                        var dir = new Vector3(v.x, 0, v.y).normalized;
+                        var tick = Art.Prim(PrimitiveType.Cube, root, dir * 0.36f + new Vector3(0, 0.11f, 0), new Vector3(0.05f, 0.03f, 0.18f), tickMat, "Ray");
+                        tick.transform.localRotation = Quaternion.LookRotation(dir);
+                    }
+                    break;
+                }
                 case DeviceKind.Source:
                 {
                     Art.Prim(PrimitiveType.Cylinder, root, new Vector3(0, 0.1f, 0), new Vector3(0.75f, 0.1f, 0.75f), Art.Mat(Art.Warm * 0.6f, 0.2f, 0.5f), "Base");
@@ -479,8 +506,9 @@ namespace Lumen
                     }
                     else
                     {
-                        // 별: 고정된 밝은 질량 (받침 위에 떠 있는 빛 구)
-                        d.glowMat = Art.NewMat(new Color(0.9f, 0.94f, 1f), 0f, 0.6f, new Color(0.7f, 0.85f, 1f) * 3.2f);
+                        // 별: 밝은 질량 (받침 위에 떠 있는 빛 구). 이 방에서 '태양'이라 부르면 따뜻한 색.
+                        bool sun = data != null && data.massName == "태양";
+                        d.glowMat = Art.NewMat(new Color(0.9f, 0.94f, 1f), 0f, 0.6f, sun ? new Color(1f, 0.75f, 0.35f) * 3.4f : new Color(0.7f, 0.85f, 1f) * 3.2f);
                         Art.Prim(PrimitiveType.Sphere, piv, Vector3.zero, Vector3.one * 0.34f, d.glowMat, "Star");
                         var halo = Art.Prim(PrimitiveType.Quad, piv, Vector3.zero, Vector3.one * 1.6f,
                             Art.Additive("star_halo", Art.SoftDot(), new Color(0.6f, 0.8f, 1f) * 2.2f), "Halo");
@@ -554,7 +582,7 @@ namespace Lumen
                 int m = (d.orient + 2) % 4;
                 switch (d.kind)
                 {
-                    case DeviceKind.Source: return ">^<v"[((d.orient + 2) % 8) / 2];
+                    case DeviceKind.Source: return (d.fan ? "}A{Y" : ">^<v")[((d.orient + 2) % 8) / 2];
                     case DeviceKind.Mirror: return d.rotatable ? "-/|\\"[m] : (m == 1 ? 'F' : 'G');
                     case DeviceKind.Splitter: return "hjik"[m];
                     case DeviceKind.Receiver: return d.observed ? 'o' : d.threshold > 0.75f ? 'R' : 'r';
@@ -564,6 +592,7 @@ namespace Lumen
                     case DeviceKind.Mass:
                         switch (d.gravity)
                         {
+                            case Device.Star: return d.rotatable ? 'S' : 'm';
                             case Device.BlackHole: return d.rotatable ? 'M' : 'b';
                             case Device.WhiteHole: return d.rotatable ? 'W' : 'w';
                             case Device.Exotic: return d.rotatable ? 'X' : 'x';
@@ -640,7 +669,7 @@ namespace Lumen
                             Color e = d.gravity == Device.Exotic ? Art.Exotic * (1.4f + 0.5f * Mathf.Sin(tm * 2.3f))
                                     : d.gravity == Device.BlackHole ? Art.Dilation * (2.2f + 3.5f * eat * (1f + 0.25f * Mathf.Sin(tm * 9f)))
                                     : d.gravity == Device.WhiteHole ? Art.WhiteHole * (1.5f + 2.0f * eat * (1f + 0.3f * Mathf.Sin(tm * 7f)))
-                                    : new Color(0.7f, 0.85f, 1f) * (3.2f + 2.5f * eat);
+                                    : (data.massName == "태양" ? new Color(1f, 0.75f, 0.35f) : new Color(0.7f, 0.85f, 1f)) * (3.2f + 2.5f * eat);
                             Art.SetEmission(d.glowMat, e);
                         }
                         if (d.pivot != null)

@@ -863,6 +863,8 @@ namespace Lumen
                             ? $"<b>화이트홀</b>  옆을 지나는 빛을 45° 끌어당김 · 블랙홀에 빠진 빛이 여기서 나옴      [{E}] 밀기   [{Q}] 당기기"
                             : f.gravity == Device.Exotic
                             ? $"<b>이색 물질</b>  음의 질량 · 옆을 지나는 빛을 45° 밀어냄      [{E}] 밀기   [{Q}] 당기기"
+                            : f.gravity == Device.Star
+                            ? $"<b>{(string.IsNullOrEmpty(g.room.data.massName) ? "별" : g.room.data.massName)}</b>  옆을 지나는 빛을 45° 끌어당김 · 정면의 빛은 가림      [{E}] 밀기   [{Q}] 당기기"
                             : $"<b>블랙홀</b>  옆을 지나는 빛을 45° 끌어당김 · 정면의 빛은 삼켜 화이트홀로      [{E}] 밀기   [{Q}] 당기기";
                         break;
                     case DeviceKind.Turntable:
@@ -978,8 +980,14 @@ namespace Lumen
                 else if (d.kind == DeviceKind.Splitter) text = "½ | ½";
                 else if (d.kind == DeviceKind.RecordPanel) text = "● REC";
                 else if (d.kind == DeviceKind.Turntable) text = "실험대 회전";
-                else if (d.kind == DeviceKind.Mass) { text = d.rotatable ? d.DisplayName : d.DisplayName + " · 고정"; y = 1.25f; }
+                else if (d.kind == DeviceKind.Mass)
+                {
+                    string nm = d.gravity == Device.Star && !string.IsNullOrEmpty(g.room.data.massName) ? g.room.data.massName : d.DisplayName;
+                    text = d.rotatable || d.gravity == Device.Star && !string.IsNullOrEmpty(g.room.data.massName) ? nm : nm + " · 고정";
+                    y = 1.25f;
+                }
                 else if (d.kind == DeviceKind.Source && !d.on) text = "광원 · 소등";
+                else if (d.kind == DeviceKind.Source && !string.IsNullOrEmpty(g.room.data.sourceName)) { text = g.room.data.sourceName; y = 1.3f; }
                 if (text == null) continue;
 
                 var sp = cam.WorldToScreenPoint(g.WorldOf(d, y));

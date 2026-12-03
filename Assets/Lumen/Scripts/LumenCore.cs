@@ -46,6 +46,7 @@ namespace Lumen
         /// <summary>옆을 지나는 빛을 밀어내는가 (음의 질량). 별·블랙홀·화이트홀은 모두 끌어당긴다.</summary>
         public bool Repels => gravity == Exotic;
         public bool observed;             // 관측 수신기: 신호가 관측대에 동시에 도착해야 한다
+        public bool fan;                  // 천체 광원: 정면과 양옆 45°, 세 방향으로 빛난다 (별·퀘이사는 사방으로 빛나므로)
 
         // 런타임 상태 (표시용)
         public float liveIntensity, ghostIntensity;
@@ -94,6 +95,8 @@ namespace Lumen
         public bool sourceOff;
         public bool sourceFixed;      // 광원을 끌 수 없다 (항상 점등)
         public int minObserved = 2;   // 동시에 도착해야 하는 관측 수신기 최소 개수
+        public string massName = "";  // 이 방의 별을 부르는 이름 (태양, 렌즈 은하 등)
+        public string sourceName = "";// 이 방의 광원을 부르는 이름 (별, 퀘이사 등)
         public string reveal = "";    // 실험 재현 연출: eclipse, gps, turntable
         public string revealText = "";// 풀었을 때 보여 줄 실험 결과 한 줄
         public readonly List<string> grid = new List<string>();
@@ -103,7 +106,7 @@ namespace Lumen
         {
             name = name, id = id, chapter = chapter, question = question, hint = hint, nudge = nudge,
             hold = hold, sourceOff = false, sourceFixed = sourceFixed, minObserved = minObserved,
-            reveal = reveal, revealText = revealText,
+            reveal = reveal, revealText = revealText, massName = massName, sourceName = sourceName,
         };
     }
 
@@ -159,6 +162,8 @@ namespace Lumen
                     case "observe": int.TryParse(val, out cur.minObserved); break;
                     case "source_fixed": cur.sourceFixed = val == "1" || val == "true"; break;
                     case "reveal": cur.reveal = val; break;
+                    case "mass_name": cur.massName = val; break;
+                    case "source_name": cur.sourceName = val; break;
                     case "reveal_text": cur.revealText = val; break;
                 }
             }
@@ -243,6 +248,11 @@ namespace Lumen
                 if (src.kind != DeviceKind.Source) continue;
                 if (!src.on && !preview) continue;
                 stack.Push((src.pos, src.orient, 1f, 0));
+                if (src.fan)
+                {
+                    stack.Push((src.pos, Dir8.Wrap(src.orient + 1), 1f, 0));
+                    stack.Push((src.pos, Dir8.Wrap(src.orient - 1), 1f, 0));
+                }
             }
 
             int steps = 0;
