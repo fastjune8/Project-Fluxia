@@ -81,6 +81,7 @@ namespace Lumen
     public class LevelData
     {
         public string name = "";
+        public string id = "";        // 저장용 고유 ID (기본값 = 방 이름). 방 이름을 바꿀 때는 id: 로 옛 이름을 고정한다
         public string chapter = "";
         public string question = "";
         public string hint = "";
@@ -117,6 +118,9 @@ namespace Lumen
                 if (cur == null) continue;
                 if (line.StartsWith("@end"))
                 {
+                    if (string.IsNullOrEmpty(cur.id)) cur.id = cur.name;
+                    foreach (var other in list)
+                        if (other.id == cur.id) Debug.LogError($"[LUMEN] 방 ID가 겹칩니다: '{cur.id}' — 저장이 섞일 수 있습니다.");
                     list.Add(cur);
                     cur = null;
                     continue;
@@ -130,6 +134,7 @@ namespace Lumen
                 string val = line.Substring(colon + 1).Trim();
                 switch (key)
                 {
+                    case "id": cur.id = val; break;
                     case "chapter": cur.chapter = val; break;
                     case "question": cur.question = val; break;
                     case "hint": cur.hint = val; break;

@@ -180,8 +180,11 @@ namespace Lumen
             {
                 int col = i % 4, row = i / 4;
                 var r = new Rect(x + col * (bw + 8 * s), y + row * (36 * s + 6 * s), bw, 36 * s);
-                GUI.enabled = i <= g.maxUnlocked;
+                GUI.enabled = g.IsUnlocked(i);
+                var prevCol = GUI.color;
+                if (g.IsCleared(i)) GUI.color = new Color(0.6f, 1f, 0.75f);   // 푼 방은 초록빛
                 if (GUI.Button(r, (i + 1).ToString(), button)) g.SelectRoom(i);
+                GUI.color = prevCol;
                 GUI.enabled = true;
             }
         }

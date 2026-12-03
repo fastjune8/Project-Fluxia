@@ -21,7 +21,7 @@ namespace Lumen
         public Mode mode = Mode.Title;
         public List<LevelData> levels = new List<LevelData>();
         public int roomIndex;
-        public int maxUnlocked;
+        public SaveData save;
         public Room room;
         public readonly TimeTrack track = new TimeTrack();
         public TraceResult live, preview, ghost;
@@ -64,10 +64,26 @@ namespace Lumen
         bool resetFired;
         float stickCooldown;
 
-        const string SaveRoomKey = "lumen.room";
-        const string SaveMaxKey = "lumen.max";
+        public bool HasSave => save != null && save.Exists;
 
-        public bool HasSave => PlayerPrefs.HasKey(SaveRoomKey);
+        /// <summary>방 선택 가능 여부: 첫 방, 들어가 본 방, 푼 방, 또는 바로 앞 방을 푼 방.</summary>
+        public bool IsUnlocked(int i)
+        {
+            if (i < 0 || i >= levels.Count) return false;
+            if (i == 0 || save.IsUnlocked(levels[i].id)) return true;
+            return save.IsCleared(levels[i - 1].id);
+        }
+
+        public bool IsCleared(int i) => i >= 0 && i < levels.Count && save.IsCleared(levels[i].id);
+
+        void WriteSave()
+        {
+            save.totalTime = totalTime;
+            save.Write();
+        }
+
+        void OnApplicationQuit() { if (save != null) WriteSave(); }
+        void OnApplicationPause(bool paused) { if (paused && save != null) WriteSave(); }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Boot()
@@ -126,8 +142,9 @@ namespace Lumen
             dream = Dreamscape.Create(transform, cam);   // 몽환 레이어 (조명·안개·후처리 포함)
 
             levels = LevelLoader.Load();
-            roomIndex = Mathf.Clamp(PlayerPrefs.GetInt(SaveRoomKey, 0), 0, Mathf.Max(0, levels.Count - 1));
-            maxUnlocked = Mathf.Clamp(PlayerPrefs.GetInt(SaveMaxKey, 0), 0, Mathf.Max(0, levels.Count - 1));
+            save = SaveData.Load(levels);
+            roomIndex = Mathf.Max(0, levels.FindIndex(l => l.id == save.current));
+            totalTime = save.totalTime;
             sfx.SetAmbience(0);
 
             // 타이틀 배경용으로 첫 방(또는 저장된 방)을 미리 깔아 둔다
@@ -170,10 +187,13 @@ namespace Lumen
             Recompute();
             sfx.SetAmbience(levels[index].chapter.StartsWith("0") || levels[index].chapter.StartsWith("1") ? 0 : 1);
 
-            PlayerPrefs.SetInt(SaveRoomKey, index);
-            maxUnlocked = Mathf.Max(maxUnlocked, index);
-            PlayerPrefs.SetInt(SaveMaxKey, maxUnlocked);
-            PlayerPrefs.Save();
+            // 타이틀 배경으로 미리 깔 때(showCard=false, 첫 로드)는 세이브를 건드리지 않는다
+            if (mode != Mode.Title)
+            {
+                save.current = levels[index].id;
+                save.Unlock(levels[index].id);
+                WriteSave();
+            }
 
             if (showCard) titleCardTime = 3.2f;
         }
@@ -212,8 +232,9 @@ namespace Lumen
         {
             if (fromBeginning)
             {
-                PlayerPrefs.DeleteKey(SaveRoomKey);
+                save.ResetProgressPointer();
                 totalTime = 0f;
+                WriteSave();
                 StartCoroutine(GoTo(0));
             }
             else StartCoroutine(GoTo(roomIndex));
@@ -232,7 +253,7 @@ namespace Lumen
 
         public void SelectRoom(int i)
         {
-            if (i < 0 || i > maxUnlocked || i >= levels.Count) return;
+            if (!IsUnlocked(i)) return;
             StartCoroutine(GoTo(i));
         }
 
@@ -259,9 +280,8 @@ namespace Lumen
             var ch = Chapters();
             if (chapterIdx < 0 || chapterIdx >= ch.Count || mode == Mode.Transition) return;
             int first = ch[chapterIdx].first;
-            maxUnlocked = Mathf.Max(maxUnlocked, first);
-            PlayerPrefs.SetInt(SaveMaxKey, maxUnlocked);
-            PlayerPrefs.Save();
+            for (int i = 0; i <= first; i++) save.Unlock(levels[i].id);
+            WriteSave();
             StartCoroutine(GoTo(first));
         }
 
@@ -288,18 +308,18 @@ namespace Lumen
         {
             mode = Mode.Transition;
             sfx.NextRoom();
+            save.MarkCleared(levels[roomIndex].id);
+            WriteSave();
             while (fade < 1f) { fade = Mathf.MoveTowards(fade, 1f, Time.unscaledDeltaTime * 2.2f); yield return null; }
             if (roomIndex + 1 >= levels.Count)
             {
                 mode = Mode.Ending;
-                PlayerPrefs.SetInt(SaveRoomKey, 0);
-                PlayerPrefs.Save();
+                save.ResetProgressPointer();
+                WriteSave();
                 while (fade > 0f) { fade = Mathf.MoveTowards(fade, 0f, Time.unscaledDeltaTime * 1.5f); yield return null; }
                 yield break;
             }
             LoadRoom(roomIndex + 1, false);
-            maxUnlocked = Mathf.Max(maxUnlocked, roomIndex);
-            PlayerPrefs.SetInt(SaveMaxKey, maxUnlocked);
             yield return null;
             mode = Mode.Playing;
             while (fade > 0f) { fade = Mathf.MoveTowards(fade, 0f, Time.unscaledDeltaTime * 2f); yield return null; }
