@@ -438,6 +438,21 @@ namespace Lumen
             }
         }
 
+        /// <summary>바닥에 눕힌 호 (수신기 세기 눈금). 각도는 도 단위.</summary>
+        public void DrawArc(Vector3 center, float radius, float a0, float a1, Color c, float width)
+        {
+            int n = Mathf.Max(3, Mathf.CeilToInt(Mathf.Abs(a1 - a0) / 8f));
+            var lr = Get(Art.LineMat(false), width, c);
+            lr.alignment = LineAlignment.TransformZ;
+            lr.transform.rotation = Quaternion.Euler(90, 0, 0);
+            lr.positionCount = n + 1;
+            for (int i = 0; i <= n; i++)
+            {
+                float ang = Mathf.Lerp(a0, a1, i / (float)n) * Mathf.Deg2Rad;
+                lr.SetPosition(i, center + new Vector3(Mathf.Cos(ang) * radius, 0, Mathf.Sin(ang) * radius));
+            }
+        }
+
         /// <summary>포커스된 장치 아래의 윤곽 고리.</summary>
         public void DrawFocus(Vector3 center)
         {

@@ -32,6 +32,7 @@ namespace Lumen
         public bool hintPrompts = true;        // 오래 멈춰 있으면 힌트 안내 표시
         public bool invertCameraRotate;
         public float resetHoldTime = 0.8f;     // 방 초기화까지 길게 누르는 시간 (0.5 ~ 2)
+        public bool showNumbers;               // 수신기 세기·신호 시차를 숫자로도 표시
 
         // ---- 키 재설정 ----
         public List<Binding> bindings = new List<Binding>();

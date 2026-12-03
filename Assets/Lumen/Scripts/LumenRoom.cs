@@ -17,6 +17,7 @@ namespace Lumen
         public bool HasObservers { get; private set; }
         public Vector2Int playerStart;
         public bool doorOpen;
+        public SpacetimeGrid spacetime;   // 질량체가 있는 방에만 생긴다
 
         readonly List<Transform> doorViews = new List<Transform>();
         public readonly List<Vector2Int> DoorCells = new List<Vector2Int>();
@@ -278,6 +279,7 @@ namespace Lumen
             }
 
             foreach (var d in devices) BuildDevice(d);
+            if (masses.Count > 0) spacetime = SpacetimeGrid.Create(this);
         }
 
         bool IsOuter(int x, int y)

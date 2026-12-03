@@ -582,6 +582,7 @@ namespace Lumen
                     if (!MoveMass(d, step)) { sfx.Denied(); Toast(step > 0 ? "그쪽으로는 밀 수 없습니다" : "당길 공간이 없습니다"); return; }
                     sfx.MassMove(d.gravity);
                     AddPulse(new Vector3(d.pos.x, 0.06f, d.pos.y), d.gravity == Device.WhiteHole ? Art.WhiteHole : Art.Dilation, 1.1f, 0.45f, 0.05f);
+                    if (room.spacetime != null) room.spacetime.Ripple(d.pos, d.gravity == Device.BlackHole ? 1.3f : 1f);
                     break;
                 case DeviceKind.RecordPanel:
                     if (step < 0) return;
@@ -753,6 +754,7 @@ namespace Lumen
                 simSpread = observedLit > 0 ? mx - mn : 0f;
                 simultaneous = observedLit >= Mathf.Max(2, room.data.minObserved) && simSpread <= SimTolerance;
                 if (!(onPad && simultaneous)) allLit = false;
+                if (dt > 0f) TickSignalArrivals();
             }
 
             int litCount = 0;
@@ -792,6 +794,7 @@ namespace Lumen
 
                 if (focus != null && mode == Mode.Playing) beams.DrawFocus(new Vector3(focus.pos.x, 0, focus.pos.y));
                 if (room.HasObservers) DrawSignals();
+                DrawGauges();
 
                 if (mode == Mode.Playing && hintStage >= 1 && !solved) DrawHintLink();
                 DrawPulses();
@@ -806,7 +809,7 @@ namespace Lumen
         /// </summary>
         void DrawSignals()
         {
-            const float period = 2.2f, speed = 3.2f;
+            const float period = SignalPeriod, speed = SignalSpeed;
             float t = Time.time;
             float maxR = Mathf.Max(room.Width, room.Height) * 1.2f;
             var pp = player.transform.position;
@@ -832,6 +835,77 @@ namespace Lumen
                 var c = new Vector3(padCell.x, 0.1f, padCell.y);
                 Color col = simultaneous ? Art.Signal : new Color(1f, 0.55f, 0.5f, 0.8f);
                 beams.DrawRing(c, 0.42f + 0.03f * Mathf.Sin(t * 5f), col, 0.05f);
+            }
+        }
+
+        const float SignalPeriod = 2.2f, SignalSpeed = 3.2f;
+        float lastSignalT;
+
+        /// <summary>
+        /// 관측 신호가 관측대에 닿는 순간을 발판마다 번쩍임으로 보여 준다.
+        /// 여러 신호가 한꺼번에 닿는 발판(= 거리가 같은 자리)은 크게 번쩍인다 → 서야 할 곳이 눈에 보인다.
+        /// </summary>
+        void TickSignalArrivals()
+        {
+            float now = Time.time, prev = lastSignalT;
+            lastSignalT = now;
+            if (prev <= 0f || now - prev > 0.25f) return;
+            int need = Mathf.Max(2, room.data.minObserved);
+            var lit = new List<float>();
+            foreach (var pad in room.pads)
+            {
+                lit.Clear();
+                foreach (var r in room.receivers)
+                    if (r.observed && r.lit) lit.Add(Vector2.Distance(r.pos, pad));
+                for (int i = 0; i < lit.Count; i++)
+                {
+                    float a0 = Mathf.Repeat(prev - lit[i] / SignalSpeed, SignalPeriod);
+                    float a1 = Mathf.Repeat(now - lit[i] / SignalSpeed, SignalPeriod);
+                    if (a1 >= a0) continue;                        // 이번 프레임에 도착하지 않았다
+                    // 같은 순간에 닿는 신호 무리 (가장 앞 번호만 대표로 그린다)
+                    int group = 0; bool first = true;
+                    for (int j = 0; j < lit.Count; j++)
+                    {
+                        if (Mathf.Abs(lit[j] - lit[i]) > SimTolerance + 0.01f) continue;
+                        group++;
+                        if (j < i) first = false;
+                    }
+                    if (!first) continue;
+                    var c = new Vector3(pad.x, 0.07f, pad.y);
+                    if (group >= need && group == lit.Count)
+                    {
+                        AddPulse(c, Color.Lerp(Art.Signal, Color.white, 0.5f), 1.5f, 0.8f, 0.09f);
+                        AddPulse(c, Art.Signal, 0.9f, 0.5f, 0.06f);
+                    }
+                    else if (group >= 2) AddPulse(c, Art.Signal, 0.9f, 0.55f, 0.05f);
+                    else AddPulse(c, new Color(Art.Signal.r, Art.Signal.g, Art.Signal.b, 0.6f), 0.55f, 0.4f, 0.03f);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 수신기 세기 눈금: 결정을 두르는 네 칸 고리. 한 칸 = 온전한 빛의 1/4.
+        /// 필요한 칸은 테두리로, 들어온 빛은 빛의 색으로 채워진다.
+        /// </summary>
+        void DrawGauges()
+        {
+            float pulse = 0.45f + 0.2f * Mathf.Sin(Time.time * 3f);
+            foreach (var r in room.receivers)
+            {
+                float I = Mathf.Max(r.liveIntensity, r.ghostIntensity);
+                Color col = r.ghostIntensity > r.liveIntensity ? Art.GhostBeam : Art.LiveBeam;
+                int need = Mathf.Clamp(Mathf.RoundToInt(r.threshold * 4f), 1, 4);
+                int have = Mathf.Clamp(Mathf.FloorToInt(I * 4f + 0.01f), 0, 4);
+                var c = new Vector3(r.pos.x, 0.64f, r.pos.y);
+                for (int i = 0; i < 4; i++)
+                {
+                    float a0 = 135f - i * 90f - 10f, a1 = a0 - 70f;
+                    Color k;
+                    if (i < have) k = new Color(col.r, col.g, col.b, i < need ? 1f : 0.6f);
+                    else if (i < need) k = new Color(1f, 1f, 1f, r.lit ? 0.5f : pulse);
+                    else k = new Color(1f, 1f, 1f, 0.1f);
+                    beams.DrawArc(c, 0.4f, a0, a1, k, i < need || i < have ? 0.065f : 0.035f);
+                }
             }
         }
 

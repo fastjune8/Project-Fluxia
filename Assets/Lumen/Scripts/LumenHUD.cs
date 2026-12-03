@@ -652,6 +652,8 @@ namespace Lumen
                     if (b != st.hintPrompts) { st.hintPrompts = b; changed = true; }
                     b = Toggle(Row(), "카메라 회전 방향 반전", st.invertCameraRotate);
                     if (b != st.invertCameraRotate) { st.invertCameraRotate = b; changed = true; }
+                    b = Toggle(Row(), "정확한 수치 표시", st.showNumbers, "수신기에 필요한 세기와 지금 세기, 관측 신호의 도착 시차를 숫자로도 보여 줍니다.");
+                    if (b != st.showNumbers) { st.showNumbers = b; changed = true; }
                     v = Slider(Row(), "방 초기화 길게 누르기", st.resetHoldTime, 0.5f, 2f, 0.1f, x => $"{x:0.0}초");
                     if (v != st.resetHoldTime) { st.resetHoldTime = v; changed = true; }
                     if (DescLine != null) GUI.Label(new Rect(x0, y + 8 * s, W, 44 * s), DescLine, small);
@@ -744,9 +746,10 @@ namespace Lumen
                 string src = d.lit ? (d.ghostIntensity > d.liveIntensity ? " <color=#FFA040>과거</color>" : " <color=#40E6FF>현재</color>") : "";
                 string mark = d.lit ? "<color=#7CFFB0>●</color>" : "<color=#667080>○</color>";
                 string kind = d.observed ? "관측" : strong ? "강한 수신기" : "수신기";
-                string extra = d.observed && g.onPad ? $" · 거리 {Vector2.Distance(d.pos, g.padCell):0.00}" : $" · 현재 {Mathf.RoundToInt(I * 100)}%";
-                GUI.Label(new Rect(x, y, iw, 24 * s),
-                    $"{mark} {icon} {kind} {d.receiverIndex + 1}   필요 {Mathf.RoundToInt(d.threshold * 100)}%{extra}{src}", mono);
+                string need = g.settings.showNumbers
+                    ? $"   필요 {Mathf.RoundToInt(d.threshold * 100)}%" + (d.observed && g.onPad ? $" · 거리 {Vector2.Distance(d.pos, g.padCell):0.00}" : $" · 현재 {Mathf.RoundToInt(I * 100)}%")
+                    : strong ? "   <color=#8a95a8>온전한 빛</color>" : "   <color=#8a95a8>절반 이상의 빛</color>";
+                GUI.Label(new Rect(x, y, iw, 24 * s), $"{mark} {icon} {kind} {d.receiverIndex + 1}{need}{src}", mono);
                 float bar = I / Mathf.Max(d.threshold, 0.01f);
                 Bar(new Rect(x, y + 22 * s, iw, 3 * s), bar, d.lit ? new Color(0.5f, 1f, 0.7f) : Dim, new Color(1, 1, 1, 0.08f));
                 y += 30 * s;
@@ -759,10 +762,11 @@ namespace Lumen
                 else if (g.observedLit < Mathf.Max(2, room.data.minObserved))
                     st = $"<color=#8a95a8>◎ 관측 수신기를 {Mathf.Max(2, room.data.minObserved)}개 이상 밝히세요 ({g.observedLit}개)</color>";
                 else if (g.simultaneous) st = "<color=#9CFFC8>◎ 신호 동시 도착 — 동시성 성립</color>";
-                else st = $"<color=#FF9A8A>◎ 신호 도착 시차 {g.simSpread:0.00}칸 — 동시가 아님</color>";
+                else st = g.settings.showNumbers ? $"<color=#FF9A8A>◎ 신호 도착 시차 {g.simSpread:0.00}칸 — 동시가 아님</color>"
+                                                 : "<color=#FF9A8A>◎ 신호가 서로 다른 순간에 도착합니다</color>";
                 GUI.Label(new Rect(x, y, iw, 22 * s), st, body);
                 y += 24 * s;
-                GUI.Label(new Rect(x, y, iw, 22 * s), "관측대에서 점등된 관측 수신기까지의 거리가 모두 같아야 합니다", small);
+                GUI.Label(new Rect(x, y, iw, 22 * s), "신호가 한꺼번에 닿아 크게 번쩍이는 자리를 찾으세요", small);
                 y += 28 * s;
             }
 
@@ -952,7 +956,7 @@ namespace Lumen
                 float y = 1.15f;
                 if (d.kind == DeviceKind.Receiver)
                 {
-                    text = d.observed ? $"◎{d.receiverIndex + 1} 관측" : $"{(d.threshold > 0.75f ? "◈" : "◇")}{d.receiverIndex + 1} {Mathf.RoundToInt(d.threshold * 100)}%";
+                    text = d.observed ? $"◎{d.receiverIndex + 1} 관측" : $"{(d.threshold > 0.75f ? "◈" : "◇")}{d.receiverIndex + 1}" + (g.settings.showNumbers ? $" {Mathf.RoundToInt(d.threshold * 100)}%" : "");
                     if (d.lit) { bg = new Color(0.12f, 0.30f, 0.40f, 0.85f); text = "● " + text; }
                 }
                 else if (d.kind == DeviceKind.Grate) text = "×½";
