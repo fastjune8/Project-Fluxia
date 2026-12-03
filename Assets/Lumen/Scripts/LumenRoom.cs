@@ -19,6 +19,9 @@ namespace Lumen
         public bool doorOpen;
 
         readonly List<Transform> doorViews = new List<Transform>();
+        public readonly List<Vector2Int> DoorCells = new List<Vector2Int>();
+        /// <summary>접근성: 떠다니는·흔들리는 장식 움직임을 줄인다.</summary>
+        public static bool ReduceMotion;
         readonly List<Material> exitMats = new List<Material>();
         readonly List<Vector2Int> exits = new List<Vector2Int>();
 
@@ -270,6 +273,7 @@ namespace Lumen
                     Art.Prim(PrimitiveType.Cube, door, new Vector3(0, 0.45f, 0), new Vector3(1.0f, 0.06f, 1.0f),
                         Art.Mat(Art.LiveBeam, 0f, 0.5f, Art.LiveBeam * 1.5f, "door_strip"), "DoorStrip");
                     doorViews.Add(door);
+                    DoorCells.Add(new Vector2Int(x, y));
                 }
             }
 
@@ -478,6 +482,13 @@ namespace Lumen
             float tm = Time.time;
             foreach (var d in devices)
             {
+                // 조작 직후 살짝 커졌다 돌아오는 손맛
+                if (d.view != null && (d.kind == DeviceKind.Mirror || d.kind == DeviceKind.Splitter || d.kind == DeviceKind.Source))
+                {
+                    d.punch = Mathf.MoveTowards(d.punch, 0f, dt * 4.5f);
+                    float k = d.punch > 0f ? Mathf.Sin(d.punch * Mathf.PI) * 0.14f : 0f;
+                    d.view.transform.localScale = new Vector3(1f + k, 1f - k * 0.5f, 1f + k);
+                }
                 switch (d.kind)
                 {
                     case DeviceKind.Mirror:
@@ -500,8 +511,8 @@ namespace Lumen
                         d.glowMat.SetColor("_BaseColor", d.lit ? Color.Lerp(col, Color.white, 0.4f) : new Color(0.55f, 0.6f, 0.68f));
                         if (d.pivot != null)
                         {
-                            d.pivot.Rotate(0, (d.lit ? 140f : 12f) * dt, 0, Space.World);
-                            d.pivot.localPosition = new Vector3(0, 0.62f + (d.lit ? 0.06f * Mathf.Sin(tm * 3f) : 0f), 0);
+                            d.pivot.Rotate(0, (d.lit ? (ReduceMotion ? 40f : 140f) : 12f) * dt, 0, Space.World);
+                            d.pivot.localPosition = new Vector3(0, 0.62f + (d.lit && !ReduceMotion ? 0.06f * Mathf.Sin(tm * 3f) : 0f), 0);
                         }
                         break;
                     }
@@ -525,7 +536,7 @@ namespace Lumen
                         {
                             float spin = d.gravity == Device.Star ? 15f + 60f * eat : 50f + 260f * eat;
                             d.pivot.Rotate(0, (d.gravity == Device.WhiteHole ? -spin : spin) * dt, 0, Space.World);
-                            d.pivot.localPosition = new Vector3(0, 0.55f + 0.05f * Mathf.Sin(tm * 1.3f + d.id), 0);
+                            d.pivot.localPosition = new Vector3(0, 0.55f + (ReduceMotion ? 0f : 0.05f * Mathf.Sin(tm * 1.3f + d.id)), 0);
                         }
                         break;
                     }

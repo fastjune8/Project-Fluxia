@@ -27,6 +27,9 @@ namespace Lumen
             ghostParticleMat = Art.Mat(Color.white, 0f, 0.5f, Art.GhostBeam * 3f, "ghost_particle");
         }
 
+        /// <summary>접근성: 빛줄기 굵기 배율 (설정에서 바꾼다).</summary>
+        public static float WidthScale = 1f;
+
         LineRenderer Get(Material mat, float width, Color c, float tileScale = 0f)
         {
             if (used >= pool.Count)
@@ -38,7 +41,7 @@ namespace Lumen
             var lr = pool[used++];
             lr.gameObject.SetActive(true);
             lr.sharedMaterial = mat;
-            lr.widthMultiplier = width;
+            lr.widthMultiplier = width * WidthScale;
             lr.widthCurve = Flat;
             lr.colorGradient = Solid(c);
             lr.alignment = LineAlignment.View;

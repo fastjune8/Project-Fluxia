@@ -69,6 +69,12 @@ namespace Lumen
         float baseSize = 6f;
         public float Yaw => yaw;
         public bool titleDrift;
+        public bool reduceMotion;      // 접근성: 카메라 숨결·타이틀 회전·흔들림 끔
+        public bool invertRotate;
+        float shake;
+
+        /// <summary>짧은 화면 흔들림 (문이 열릴 때 등).</summary>
+        public void Shake(float amount) { if (!reduceMotion) shake = Mathf.Max(shake, amount); }
 
         public void Setup(Camera c)
         {
@@ -95,13 +101,14 @@ namespace Lumen
             }
         }
 
-        public void RotateQuarter(int dir) => quarter = (quarter + dir + 4) % 4;
+        public void RotateQuarter(int dir) => quarter = (quarter + (invertRotate ? -dir : dir) + 4) % 4;
 
         public void Zoom(float delta) => zoom = Mathf.Clamp(zoom - delta, 0.55f, 1.4f);
 
         public void Tick(float dt, Vector3 playerPos)
         {
-            if (titleDrift) yaw = Mathf.Repeat(yaw + dt * 6f, 360f);   // 타이틀: 천천히 맴돈다
+            shake = Mathf.MoveTowards(shake, 0f, dt * 0.6f);
+            if (titleDrift && !reduceMotion) yaw = Mathf.Repeat(yaw + dt * 6f, 360f);   // 타이틀: 천천히 맴돈다
             else
             {
                 float targetYaw = 45f + quarter * 90f;
@@ -122,7 +129,10 @@ namespace Lumen
             cam.transform.rotation = rot;
             // 꿈결 같은 아주 느린 호흡
             float tt = Time.time;
-            var breathe = new Vector3(Mathf.Sin(tt * 0.31f) * 0.07f, Mathf.Sin(tt * 0.23f) * 0.05f, Mathf.Cos(tt * 0.27f) * 0.07f);
+            var breathe = reduceMotion ? Vector3.zero
+                : new Vector3(Mathf.Sin(tt * 0.31f) * 0.07f, Mathf.Sin(tt * 0.23f) * 0.05f, Mathf.Cos(tt * 0.27f) * 0.07f);
+            if (shake > 0f)
+                breathe += new Vector3(Mathf.PerlinNoise(tt * 40f, 0f) - 0.5f, Mathf.PerlinNoise(0f, tt * 40f) - 0.5f, Mathf.PerlinNoise(tt * 40f, 7f) - 0.5f) * shake * 2f;
             cam.transform.position = focusLerp + breathe + new Vector3(0, 0.3f, 0) - rot * Vector3.forward * 40f;
             cam.orthographicSize = Mathf.Lerp(cam.orthographicSize <= 0 ? baseSize : cam.orthographicSize, baseSize * zoom, 0.25f);
         }

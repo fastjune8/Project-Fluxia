@@ -24,6 +24,62 @@ namespace Lumen
         readonly List<Light> lights = new List<Light>();
         Light playerLight;
         Room builtFor;
+        public bool reduceMotion;
+
+        // ---- 챕터별 분위기 (하늘 아래쪽 색 · 중간 색 · 방 밑 후광) ----
+        Mesh skyMesh;
+        Material haloMat, halo2Mat;
+        ChromaticAberration chroma;
+        FilmGrain grain;
+        Color skyMidCur = Art.SkyMid, skyBotCur = Art.SkyBottom, haloCur = new Color(0.04f, 0.12f, 0.36f);
+        Color skyMidTo = Art.SkyMid, skyBotTo = Art.SkyBottom, haloTo = new Color(0.04f, 0.12f, 0.36f);
+
+        static readonly (Color mid, Color bot, Color halo)[] Palettes =
+        {
+            (new Color(0.010f, 0.025f, 0.070f), new Color(0.020f, 0.060f, 0.160f), new Color(0.04f, 0.12f, 0.36f)),   // 0 입사: 깊은 남색
+            (new Color(0.006f, 0.030f, 0.050f), new Color(0.010f, 0.085f, 0.120f), new Color(0.03f, 0.18f, 0.26f)),   // 1 분기: 청록
+            (new Color(0.030f, 0.016f, 0.040f), new Color(0.100f, 0.045f, 0.080f), new Color(0.22f, 0.09f, 0.10f)),   // 2 잔광: 노을빛
+            (new Color(0.018f, 0.012f, 0.060f), new Color(0.055f, 0.035f, 0.150f), new Color(0.12f, 0.08f, 0.34f)),   // 3 별빛: 쪽빛
+            (new Color(0.022f, 0.006f, 0.050f), new Color(0.070f, 0.020f, 0.140f), new Color(0.18f, 0.05f, 0.30f)),   // 4 중력 렌즈: 보라
+            (new Color(0.004f, 0.028f, 0.026f), new Color(0.010f, 0.085f, 0.075f), new Color(0.04f, 0.22f, 0.16f)),   // 5 동시성: 초록빛
+            (new Color(0.026f, 0.020f, 0.012f), new Color(0.085f, 0.065f, 0.035f), new Color(0.24f, 0.17f, 0.07f)),   // 6 웜홀: 금빛
+        };
+
+        public void SetChapter(int n)
+        {
+            var p = Palettes[Mathf.Clamp(n, 0, Palettes.Length - 1)];
+            skyMidTo = p.mid; skyBotTo = p.bot; haloTo = p.halo;
+        }
+
+        public void SetFilmEffects(bool on)
+        {
+            if (chroma != null) chroma.active = on;
+            if (grain != null) grain.active = on;
+        }
+
+        void TickPalette(float dt)
+        {
+            float k = 1f - Mathf.Exp(-1.8f * dt);
+            if (((Vector4)(skyBotCur - skyBotTo)).sqrMagnitude < 1e-8f && ((Vector4)(haloCur - haloTo)).sqrMagnitude < 1e-8f) return;
+            skyMidCur = Color.Lerp(skyMidCur, skyMidTo, k);
+            skyBotCur = Color.Lerp(skyBotCur, skyBotTo, k);
+            haloCur = Color.Lerp(haloCur, haloTo, k);
+            if (skyMesh != null)
+            {
+                bool lin = QualitySettings.activeColorSpace == ColorSpace.Linear;
+                Color top = lin ? Art.SkyTop.linear : Art.SkyTop, mid = lin ? skyMidCur.linear : skyMidCur, bot = lin ? skyBotCur.linear : skyBotCur;
+                skyMesh.SetColors(new List<Color> { top, top, mid, mid, bot, bot });
+            }
+            SetAdditive(haloMat, haloCur);
+            SetAdditive(halo2Mat, haloCur * 1.1f);
+        }
+
+        static void SetAdditive(Material m, Color c)
+        {
+            if (m == null) return;
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", c);
+            else m.color = new Color(c.r, c.g, c.b, 0.5f);
+        }
 
         public static Dreamscape Create(Transform parent, Camera cam)
         {
@@ -45,9 +101,10 @@ namespace Lumen
             ConfigureStars();
             ConfigureMotes();
 
-            var haloMat = Art.Additive("halo", Art.SoftDot(), new Color(0.04f, 0.12f, 0.36f));
+            haloMat = Art.Additive("halo", Art.SoftDot(), new Color(0.04f, 0.12f, 0.36f));
             halo = Quad("Halo", haloMat).transform;
-            halo2 = Quad("HaloCore", Art.Additive("halo2", Art.SoftDot(), new Color(0.04f, 0.16f, 0.32f))).transform;
+            halo2Mat = Art.Additive("halo2", Art.SoftDot(), new Color(0.04f, 0.16f, 0.32f));
+            halo2 = Quad("HaloCore", halo2Mat).transform;
 
             fragRoot = new GameObject("Fragments").transform;
             fragRoot.SetParent(transform, false);
@@ -128,10 +185,10 @@ namespace Lumen
             vg.intensity.Override(0.42f);
             vg.smoothness.Override(0.65f);
 
-            var chroma = p.Add<ChromaticAberration>(true);
+            chroma = p.Add<ChromaticAberration>(true);
             chroma.intensity.Override(0.14f);
 
-            var grain = p.Add<FilmGrain>(true);
+            grain = p.Add<FilmGrain>(true);
             grain.type.Override(FilmGrainLookup.Thin1);
             grain.intensity.Override(0.16f);
 
@@ -159,6 +216,8 @@ namespace Lumen
             mesh.SetTriangles(new[] { 0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4 }, 0);
             mesh.RecalculateBounds();
             mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 1000f);
+            mesh.MarkDynamic();
+            skyMesh = mesh;
 
             var go = new GameObject("Sky");
             go.transform.SetParent(cam.transform, false);
@@ -334,6 +393,7 @@ namespace Lumen
             if (room == null) return;
             if (room != builtFor) Rebuild(room);
             float t = Time.time, dt = Time.deltaTime;
+            TickPalette(dt);
 
             // 하늘은 언제나 화면을 가득 채운다
             float hgt = cam.orthographicSize * 2.4f;
@@ -346,8 +406,8 @@ namespace Lumen
             for (int i = 0; i < fragments.Count; i++)
             {
                 var f = fragments[i];
-                f.Rotate(fragSpin[i] * dt, Space.World);
-                f.position = fragBase[i] + new Vector3(0, Mathf.Sin(t * 0.4f + i * 1.3f) * 0.25f, 0);
+                f.Rotate(fragSpin[i] * dt * (reduceMotion ? 0.15f : 1f), Space.World);
+                f.position = fragBase[i] + new Vector3(0, reduceMotion ? 0f : Mathf.Sin(t * 0.4f + i * 1.3f) * 0.25f, 0);
             }
 
             playerLight.transform.position = playerPos + Vector3.up * 0.9f;

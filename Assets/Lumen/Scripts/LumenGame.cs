@@ -28,9 +28,18 @@ namespace Lumen
         public Device focus;
         public float holdTimer;
         public bool solved;
-        public int hintLevel;
-        public bool hintForced;
+        public int hintStage;        // 0 = 없음, 1 = 방향 힌트 + 연결선, 2 = 구체적 힌트
+        public bool hintPrompt;      // 오래 멈춰 있을 때 "힌트를 볼 수 있다"는 안내
         public float fade = 1f;
+        public float flash;          // 방을 풀었을 때 화면이 잠깐 밝아짐
+        public float chapterCardTime;
+        public string chapterCardTitle, chapterCardLine;
+        public int pausedFrame = -1; // 일시정지한 프레임 (같은 Esc로 메뉴가 바로 닫히지 않게)
+        public LumenSettings settings;
+
+        /// <summary>점등·문 열림 순간 퍼지는 빛 고리.</summary>
+        public struct Pulse { public Vector3 pos; public float t0, dur, maxR, width; public Color col; }
+        public readonly List<Pulse> pulses = new List<Pulse>();
         public string toast;
         public float toastTime;
         public float titleCardTime;
@@ -63,6 +72,7 @@ namespace Lumen
         float rDownTime = -1f;
         bool resetFired;
         float stickCooldown;
+        string lastChapter;
 
         public bool HasSave => save != null && save.Exists;
 
@@ -83,6 +93,50 @@ namespace Lumen
         }
 
         void OnApplicationQuit() { if (save != null) WriteSave(); }
+        void OnDestroy() { LumenSettings.Changed -= OnSettingsChanged; }
+
+        void OnSettingsChanged()
+        {
+            var s = settings;
+            iso.reduceMotion = s.reduceMotion;
+            iso.invertRotate = s.invertCameraRotate;
+            Room.ReduceMotion = s.reduceMotion;
+            dream.SetFilmEffects(s.filmEffects);
+            dream.reduceMotion = s.reduceMotion;
+            sfx.SetVolumes(s.musicVolume, s.sfxVolume);
+        }
+
+        public LumenAudio Sfx => sfx;
+
+        // ---- 챕터 소개 ----
+        public static int ChapterNumber(string chapter)
+        {
+            int n = 0, i = 0;
+            while (i < chapter.Length && char.IsDigit(chapter[i])) n = n * 10 + (chapter[i++] - '0');
+            return n;
+        }
+
+        static readonly string[] ChapterLines =
+        {
+            "빛은 곧게 나아간다. 거울은 그 길을 바꾼다.",
+            "하나의 빛은 둘로 나뉠 수 있다. 나뉜 빛은 그만큼 약해진다.",
+            "지나간 빛도 기록해 두면 다시 쓸 수 있다.",
+            "나뉜 빛, 약해진 빛, 기억된 빛을 한데 엮는다.",
+            "질량은 시공간을 휘고, 빛은 그 굽은 길을 따른다.",
+            "'동시'는 어디에 서서 보느냐에 따라 달라진다.",
+            "블랙홀로 들어간 빛은 어디로 나오는가.",
+        };
+
+        public static string ChapterLine(string chapter)
+        {
+            int n = ChapterNumber(chapter);
+            return n >= 0 && n < ChapterLines.Length ? ChapterLines[n] : "";
+        }
+
+        public void AddPulse(Vector3 pos, Color col, float maxR = 1.6f, float dur = 0.7f, float width = 0.06f)
+        {
+            pulses.Add(new Pulse { pos = pos, col = col, maxR = maxR, dur = dur, width = width, t0 = Time.time });
+        }
         void OnApplicationPause(bool paused) { if (paused && save != null) WriteSave(); }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -141,6 +195,10 @@ namespace Lumen
             gameObject.AddComponent<LumenHUD>();
             dream = Dreamscape.Create(transform, cam);   // 몽환 레이어 (조명·안개·후처리 포함)
 
+            settings = LumenSettings.Load();
+            LumenSettings.Changed += OnSettingsChanged;
+            settings.Apply(true);
+
             levels = LevelLoader.Load();
             save = SaveData.Load(levels);
             roomIndex = Mathf.Max(0, levels.FindIndex(l => l.id == save.current));
@@ -173,8 +231,9 @@ namespace Lumen
             holdTimer = 0f;
             solved = false;
             idleTimer = 0f;
-            hintLevel = 0;
-            hintForced = false;
+            hintStage = 0;
+            hintPrompt = false;
+            pulses.Clear();
             ghost = null;
             focus = null;
             lastSig = "";
@@ -185,7 +244,7 @@ namespace Lumen
                 trackUsed = hintUsed = false;
             }
             Recompute();
-            sfx.SetAmbience(levels[index].chapter.StartsWith("0") || levels[index].chapter.StartsWith("1") ? 0 : 1);
+            sfx.SetAmbience(ChapterNumber(levels[index].chapter));
 
             // 타이틀 배경으로 미리 깔 때(showCard=false, 첫 로드)는 세이브를 건드리지 않는다
             if (mode != Mode.Title)
@@ -195,7 +254,20 @@ namespace Lumen
                 WriteSave();
             }
 
-            if (showCard) titleCardTime = 3.2f;
+            dream.SetChapter(ChapterNumber(levels[index].chapter));
+            if (showCard)
+            {
+                titleCardTime = 3.2f;
+                // 새 챕터에 들어서면 챕터 카드를 먼저 보여 준다
+                if (!isRestart && levels[index].chapter != lastChapter)
+                {
+                    chapterCardTime = 3.4f;
+                    chapterCardTitle = levels[index].chapter;
+                    chapterCardLine = ChapterLine(levels[index].chapter);
+                    titleCardTime = 3.2f + 3.4f;
+                }
+            }
+            if (showCard) lastChapter = levels[index].chapter;
         }
 
         void Recompute()
@@ -241,6 +313,16 @@ namespace Lumen
         }
 
         public void Resume() { if (mode == Mode.Paused) mode = Mode.Playing; }
+
+        /// <summary>타이틀 화면으로 (지금 방은 배경으로 남는다).</summary>
+        public void ToTitle()
+        {
+            WriteSave();
+            mode = Mode.Title;
+            fade = 1f;
+        }
+
+        public void SaveSettings() => settings.Save();
 
         public void RestartRoom()
         {
@@ -308,6 +390,7 @@ namespace Lumen
         {
             mode = Mode.Transition;
             sfx.NextRoom();
+            flash = 0.5f;
             save.MarkCleared(levels[roomIndex].id);
             WriteSave();
             while (fade < 1f) { fade = Mathf.MoveTowards(fade, 1f, Time.unscaledDeltaTime * 2.2f); yield return null; }
@@ -337,30 +420,18 @@ namespace Lumen
         void Update()
         {
             float dt = Time.deltaTime;
-            var kb = Keyboard.current;
-            var gp = Gamepad.current;
+            LumenInput.Tick();
             toastTime -= dt;
             titleCardTime -= dt;
+            chapterCardTime -= dt;
+            flash = Mathf.MoveTowards(flash, 0f, dt * 1.6f);
+            for (int i = pulses.Count - 1; i >= 0; i--)
+                if (Time.time - pulses[i].t0 > pulses[i].dur) pulses.RemoveAt(i);
 
-            if (mode == Mode.Title)
-            {
-                fade = Mathf.MoveTowards(fade, 0.35f, dt);
-                if (Pressed(kb, Key.Enter) || Pressed(kb, Key.Space) || (gp != null && gp.startButton.wasPressedThisFrame))
-                    StartGame(false);
-            }
-            else if (mode == Mode.Paused)
-            {
-                if (Pressed(kb, Key.Escape) || (gp != null && (gp.startButton.wasPressedThisFrame || gp.buttonEast.wasPressedThisFrame))) Resume();
-                else if (Pressed(kb, Key.R)) RestartRoom();
-            }
-            else if (mode == Mode.Ending)
-            {
-                if (Pressed(kb, Key.Enter) || (gp != null && gp.startButton.wasPressedThisFrame)) StartGame(true);
-            }
-            else if (mode == Mode.Playing)
-            {
-                PlayingUpdate(dt, kb, gp);
-            }
+            // 메뉴(타이틀·일시정지·엔딩)의 입력은 HUD가 맡는다
+            if (mode == Mode.Title) fade = Mathf.MoveTowards(fade, 0.35f, dt);
+            else if (mode == Mode.Playing) PlayingUpdate(dt);
+            if (mode != Mode.Playing) sfx.SetHold(0f, false);
 
             if (room != null)
             {
@@ -374,52 +445,46 @@ namespace Lumen
             }
         }
 
-        static bool Pressed(Keyboard kb, Key k) => kb != null && kb[k].wasPressedThisFrame;
-        static bool Held(Keyboard kb, Key k) => kb != null && kb[k].isPressed;
+        public void Pause()
+        {
+            if (mode != Mode.Playing) return;
+            mode = Mode.Paused;
+            pausedFrame = Time.frameCount;
+            sfx.UiOpen();
+        }
 
-        void PlayingUpdate(float dt, Keyboard kb, Gamepad gp)
+        void PlayingUpdate(float dt)
         {
             roomTime += dt;
             totalTime += dt;
 
-            if (Pressed(kb, Key.Escape) || (gp != null && gp.startButton.wasPressedThisFrame))
+            if (LumenInput.Down(LumenInput.Act.Pause))
             {
-                mode = Mode.Paused;
+                Pause();
                 return;
             }
 
             // ---- 이동 ----
-            Vector2 mv = Vector2.zero;
-            if (kb != null)
-            {
-                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) mv.y += 1;
-                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) mv.y -= 1;
-                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) mv.x += 1;
-                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) mv.x -= 1;
-            }
-            if (gp != null && gp.leftStick.ReadValue().sqrMagnitude > 0.04f) mv = gp.leftStick.ReadValue();
-            player.Move(iso.Planar(mv), room, dt);
+            player.Move(iso.Planar(LumenInput.Move()), room, dt);
 
             // ---- 포커스 ----
             focus = FindFocus();
 
             // ---- 상호작용 / 회전 ----
-            bool interact = Pressed(kb, Key.E) || Pressed(kb, Key.Space) || (gp != null && (gp.buttonSouth.wasPressedThisFrame || gp.rightTrigger.wasPressedThisFrame));
-            bool rotBack = Pressed(kb, Key.Q) || (gp != null && (gp.buttonWest.wasPressedThisFrame || gp.leftTrigger.wasPressedThisFrame));
-            if (interact) Interact(focus, +1);
-            else if (rotBack) Interact(focus, -1);
+            if (LumenInput.Down(LumenInput.Act.Interact)) Interact(focus, +1);
+            else if (LumenInput.Down(LumenInput.Act.RotateBack)) Interact(focus, -1);
 
             // ---- 시간 트랙 ----
-            if (Pressed(kb, Key.Tab) || (gp != null && gp.rightShoulder.wasPressedThisFrame)) ToggleTrack();
+            if (LumenInput.Down(LumenInput.Act.Track)) ToggleTrack();
 
             // ---- 되돌리기 (짧게: 마지막 안정 상태 / 길게: 방 초기화) ----
-            bool rHeld = Held(kb, Key.R) || (gp != null && gp.selectButton.isPressed);
-            if (rHeld)
+            float resetTime = settings.resetHoldTime;
+            if (LumenInput.Held(LumenInput.Act.Undo))
             {
                 if (rDownTime < 0f) { rDownTime = 0f; resetFired = false; }
                 rDownTime += dt;
-                resetHold = Mathf.Clamp01((rDownTime - 0.15f) / 0.65f);
-                if (rDownTime >= 0.8f && !resetFired)
+                resetHold = Mathf.Clamp01((rDownTime - 0.15f) / (resetTime - 0.15f));
+                if (rDownTime >= resetTime && !resetFired)
                 {
                     resetFired = true;
                     RestartRoom();
@@ -433,8 +498,8 @@ namespace Lumen
             }
 
             // ---- 카메라 ----
-            if (Pressed(kb, Key.Z)) iso.RotateQuarter(-1);
-            if (Pressed(kb, Key.C)) iso.RotateQuarter(+1);
+            if (LumenInput.Down(LumenInput.Act.CamLeft)) iso.RotateQuarter(-1);
+            if (LumenInput.Down(LumenInput.Act.CamRight)) iso.RotateQuarter(+1);
             var ms = Mouse.current;
             if (ms != null)
             {
@@ -442,27 +507,36 @@ namespace Lumen
                 if (Mathf.Abs(wheel) > 0.01f) iso.Zoom(Mathf.Sign(wheel) * 0.1f);
                 if (ms.middleButton.wasPressedThisFrame) iso.RotateQuarter(+1);
             }
-            if (gp != null)
-            {
-                stickCooldown -= dt;
-                var rs = gp.rightStick.ReadValue();
-                if (stickCooldown <= 0f && Mathf.Abs(rs.x) > 0.7f) { iso.RotateQuarter(rs.x > 0 ? 1 : -1); stickCooldown = 0.35f; }
-                if (Mathf.Abs(rs.y) > 0.3f) iso.Zoom(rs.y * dt * 1.2f);
-            }
+            stickCooldown -= dt;
+            var rs = LumenInput.CameraStick();
+            if (stickCooldown <= 0f && Mathf.Abs(rs.x) > 0.7f) { iso.RotateQuarter(rs.x > 0 ? 1 : -1); stickCooldown = 0.35f; }
+            if (Mathf.Abs(rs.y) > 0.3f) iso.Zoom(rs.y * dt * 1.2f);
 
-            // ---- 힌트 ----
-            if (Pressed(kb, Key.H) || (gp != null && gp.buttonNorth.wasPressedThisFrame))
-            {
-                hintForced = !hintForced;
-                if (hintForced) hintUsed = true;
-            }
+            // ---- 힌트: 누를 때마다 방향 힌트 → 구체적 힌트 → 닫기 ----
+            if (LumenInput.Down(LumenInput.Act.Hint) && !solved) CycleHint();
             idleTimer += dt;
-            hintLevel = solved ? 0 : idleTimer > 120f ? 2 : idleTimer > 60f ? 1 : 0;
-            if (hintLevel > 0) hintUsed = true;
+            hintPrompt = settings.hintPrompts && !solved && hintStage == 0 && idleTimer > 75f;
 
             // ---- 출구 ----
             if (solved && room.IsExit(Room.Grid(player.transform.position.x, player.transform.position.z)))
                 StartCoroutine(CompleteRoom());
+        }
+
+        /// <summary>힌트 단계 넘기기: 방향 힌트 → 구체적 힌트 → 닫기.</summary>
+        public void CycleHint()
+        {
+            if (solved || room == null) return;
+            hintStage = (hintStage + 1) % 3;
+            if (hintStage == 1 && string.IsNullOrEmpty(room.data.nudge)) hintStage = 2;
+            if (hintStage == 2 && string.IsNullOrEmpty(room.data.hint)) hintStage = 0;
+            idleTimer = 0f;
+            if (hintStage > 0)
+            {
+                hintUsed = true;
+                save.MarkHint(room.data.id);
+                sfx.HintShow();
+            }
+            else sfx.UiBack();
         }
 
         Device FindFocus()
@@ -490,8 +564,10 @@ namespace Lumen
                 case DeviceKind.Source:
                     if (step < 0) return;
                     PushUndo();
+                    if (room.data.sourceFixed) { sfx.Denied(); Toast("이 방의 광원은 끌 수 없습니다"); return; }
                     d.on = !d.on;
                     if (d.on) sfx.SourceOn(); else sfx.SourceOff();
+                    d.punch = 1f;
                     break;
                 case DeviceKind.Mirror:
                 case DeviceKind.Splitter:
@@ -499,11 +575,13 @@ namespace Lumen
                     PushUndo();
                     room.Rotate(d, step);
                     sfx.Rotate();
+                    d.punch = 1f;
                     break;
                 case DeviceKind.Mass:
                     if (!d.rotatable) { sfx.Denied(); Toast("별은 움직일 수 없습니다"); return; }
                     if (!MoveMass(d, step)) { sfx.Denied(); Toast(step > 0 ? "그쪽으로는 밀 수 없습니다" : "당길 공간이 없습니다"); return; }
-                    sfx.Undo();
+                    sfx.MassMove(d.gravity);
+                    AddPulse(new Vector3(d.pos.x, 0.06f, d.pos.y), d.gravity == Device.WhiteHole ? Art.WhiteHole : Art.Dilation, 1.1f, 0.45f, 0.05f);
                     break;
                 case DeviceKind.RecordPanel:
                     if (step < 0) return;
@@ -644,7 +722,12 @@ namespace Lumen
                 r.ghostIntensity = ghost != null ? ghost.Hit(r.id) : 0f;
                 bool raw = Mathf.Max(r.liveIntensity, r.ghostIntensity) >= r.threshold - 0.001f;
                 bool now = raw;
-                if (now && !r.lit) sfx.ReceiverOn(r.receiverIndex, r.ghostIntensity > r.liveIntensity);
+                if (now && !r.lit)
+                {
+                    bool fromPast = r.ghostIntensity > r.liveIntensity;
+                    sfx.ReceiverOn(r.receiverIndex, fromPast);
+                    AddPulse(new Vector3(r.pos.x, 0.08f, r.pos.y), fromPast ? Art.GhostBeam : Art.LiveBeam, 1.4f, 0.65f, 0.06f);
+                }
                 else if (!now && r.lit && dt > 0f) sfx.ReceiverOff();
                 r.lit = now;
                 if (!now && !r.observed) allLit = false;
@@ -672,15 +755,26 @@ namespace Lumen
                 if (!(onPad && simultaneous)) allLit = false;
             }
 
-            if (solved) return;
+            int litCount = 0;
+            foreach (var r in room.receivers) if (r.lit) litCount++;
+            sfx.SetLit(room.receivers.Count > 0 ? litCount / (float)room.receivers.Count : 0f);
+
+            if (solved) { sfx.SetHold(0f, false); return; }
             if (allLit) holdTimer += dt;
             else holdTimer = 0f;
+            sfx.SetHold(Mathf.Clamp01(holdTimer / Mathf.Max(room.data.hold, 0.01f)), allLit && mode == Mode.Playing);
 
             if (allLit && holdTimer >= room.data.hold)
             {
                 solved = true;
+                hintStage = 0;
+                hintPrompt = false;
                 room.OpenDoor();
                 sfx.DoorOpen();
+                flash = 0.35f;
+                if (settings.screenShake && !settings.reduceMotion) iso.Shake(0.12f);
+                foreach (var r in room.receivers) AddPulse(new Vector3(r.pos.x, 0.08f, r.pos.y), Art.LiveBeam, 2.6f, 1.1f, 0.08f);
+                foreach (var dp in room.DoorCells) AddPulse(new Vector3(dp.x, 0.08f, dp.y), Color.white, 2.2f, 1.2f, 0.08f);
                 Toast("문이 열렸습니다 — 빛나는 출구로", 3f);
                 LogMetrics();
             }
@@ -699,7 +793,8 @@ namespace Lumen
                 if (focus != null && mode == Mode.Playing) beams.DrawFocus(new Vector3(focus.pos.x, 0, focus.pos.y));
                 if (room.HasObservers) DrawSignals();
 
-                if (mode == Mode.Playing && (hintLevel >= 1 || hintForced)) DrawHintLink();
+                if (mode == Mode.Playing && hintStage >= 1 && !solved) DrawHintLink();
+                DrawPulses();
             }
             else beams.DrawLive(live);
             beams.End();
@@ -737,6 +832,19 @@ namespace Lumen
                 var c = new Vector3(padCell.x, 0.1f, padCell.y);
                 Color col = simultaneous ? Art.Signal : new Color(1f, 0.55f, 0.5f, 0.8f);
                 beams.DrawRing(c, 0.42f + 0.03f * Mathf.Sin(t * 5f), col, 0.05f);
+            }
+        }
+
+        void DrawPulses()
+        {
+            float now = Time.time;
+            foreach (var p in pulses)
+            {
+                float u = Mathf.Clamp01((now - p.t0) / p.dur);
+                float e = 1f - (1f - u) * (1f - u);          // 빠르게 퍼졌다가 느려진다
+                var c = p.col;
+                c.a = (1f - u) * 0.9f;
+                beams.DrawRing(p.pos, 0.2f + e * p.maxR, c, p.width * (1f - 0.6f * u));
             }
         }
 

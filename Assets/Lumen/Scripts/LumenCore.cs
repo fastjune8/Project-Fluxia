@@ -52,6 +52,7 @@ namespace Lumen
         public Transform pivot;         // 회전하는 부분 (거울 면, 수신기 결정)
         public Material glowMat;        // 상태에 따라 발광이 바뀌는 머티리얼
         public float visAngle;          // 표시 각도 (도) — 회전 애니메이션 목표
+        public float punch;             // 조작 직후 살짝 튀는 연출 (1 → 0)
 
         public bool Interactable => (kind == DeviceKind.Source && rotatable) || kind == DeviceKind.RecordPanel ||
                                     ((kind == DeviceKind.Mirror || kind == DeviceKind.Splitter || kind == DeviceKind.Mass) && rotatable);
@@ -84,7 +85,8 @@ namespace Lumen
         public string id = "";        // 저장용 고유 ID (기본값 = 방 이름). 방 이름을 바꿀 때는 id: 로 옛 이름을 고정한다
         public string chapter = "";
         public string question = "";
-        public string hint = "";
+        public string hint = "";      // 2단계 힌트: 구체적인 다음 행동
+        public string nudge = "";     // 1단계 힌트: 방향만 짚어 준다
         public float hold = 1f;
         public bool sourceOff;
         public bool sourceFixed;      // 광원을 끌 수 없다 (항상 점등)
@@ -138,6 +140,7 @@ namespace Lumen
                     case "chapter": cur.chapter = val; break;
                     case "question": cur.question = val; break;
                     case "hint": cur.hint = val; break;
+                    case "nudge": cur.nudge = val; break;
                     case "hold": float.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out cur.hold); break;
                     case "source_off": cur.sourceOff = val == "1" || val == "true"; break;
                     case "observe": int.TryParse(val, out cur.minObserved); break;

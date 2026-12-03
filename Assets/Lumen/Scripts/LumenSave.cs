@@ -17,6 +17,8 @@ namespace Lumen
         public string current = "";                          // 이어하기 할 방 ID
         public List<string> cleared = new List<string>();    // 푼 방
         public List<string> unlocked = new List<string>();   // 들어가 본 방 / 챕터 건너뛰기로 연 방
+        public List<string> hintRooms = new List<string>();  // 힌트를 본 방 (엔딩 통계)
+        public bool seenIntro;                               // 첫 실행 안내를 봤는가
         public float totalTime;
 
         [NonSerialized] HashSet<string> clearedSet, unlockedSet;
@@ -46,6 +48,18 @@ namespace Lumen
 
         public void ResetProgressPointer() => current = "";
 
+        public void MarkHint(string id)
+        {
+            if (!hintRooms.Contains(id)) hintRooms.Add(id);
+        }
+
+        public int ClearedCount(List<LevelData> levels)
+        {
+            int n = 0;
+            foreach (var l in levels) if (IsCleared(l.id)) n++;
+            return n;
+        }
+
         public static SaveData Load(List<LevelData> levels)
         {
             SaveData d = null;
@@ -66,6 +80,7 @@ namespace Lumen
             }
             d.cleared ??= new List<string>();
             d.unlocked ??= new List<string>();
+            d.hintRooms ??= new List<string>();
             d.clearedSet = d.unlockedSet = null;
 
             // 지금 levels.txt에 없는 방을 가리키면 (방이 삭제됨) 이어하기 위치를 비운다
