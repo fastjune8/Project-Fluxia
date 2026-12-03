@@ -159,7 +159,7 @@ namespace Lumen
 
                     // 평평한 곳은 은은하게, 휜 곳일수록 밝고 질량체 색으로 물든다
                     float k01 = Mathf.Clamp01(warp * 2.0f);
-                    Color c = Color.Lerp(Base, tint, Mathf.Sqrt(k01)) * (0.22f + 1.1f * k01);
+                    Color c = Color.Lerp(Base, tint, Mathf.Sqrt(k01)) * (0.38f + 1.0f * k01);
                     c.a = 1f;
 
                     verts.Add(new Vector3(p.x + nrm.x, Y, p.y + nrm.y));

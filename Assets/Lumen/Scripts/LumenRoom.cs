@@ -227,6 +227,7 @@ namespace Lumen
             var floorB = Art.Mat(Art.FloorB, 0.1f, 0.86f);
             var wall = Art.Mat(Art.WallCol, 0f, 0.45f);
             var wallTop = Art.Mat(new Color(0.62f, 0.72f, 0.95f), 0.2f, 0.7f, new Color(0.05f, 0.10f, 0.24f));
+            bool fabric = masses.Count > 0;
 
             for (int x = 0; x < Width; x++)
             for (int y = 0; y < Height; y++)
@@ -239,8 +240,13 @@ namespace Lumen
                     case Cell.Exit:
                     case Cell.Door:
                     case Cell.Pad:
-                        Art.Prim(PrimitiveType.Cube, t, w + new Vector3(0, -0.1f, 0), new Vector3(0.95f, 0.2f, 0.95f),
-                            (x + y) % 2 == 0 ? floorA : floorB, "Floor");
+                        // 질량체가 있는 방: 타일 사이 홈 없이 한 장의 바닥으로 깔고, 칸 구분은 시공간 격자가 맡는다
+                        // (그래야 휜 격자와 곧은 홈이 겹쳐 보이지 않는다)
+                        if (fabric)
+                            Art.Prim(PrimitiveType.Cube, t, w + new Vector3(0, -0.1f, 0), new Vector3(1.002f, 0.2f, 1.002f), floorA, "Floor");
+                        else
+                            Art.Prim(PrimitiveType.Cube, t, w + new Vector3(0, -0.1f, 0), new Vector3(0.95f, 0.2f, 0.95f),
+                                (x + y) % 2 == 0 ? floorA : floorB, "Floor");
                         break;
                     case Cell.Wall:
                         bool edge = IsOuter(x, y);
