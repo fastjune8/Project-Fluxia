@@ -9,7 +9,7 @@ namespace Lumen
     // ------------------------------------------------------------------
     public enum Cell { Void, Floor, Wall, Door, Exit, Pad }
 
-    public enum DeviceKind { Source, Mirror, Splitter, Receiver, Grate, RecordPanel, Mass }
+    public enum DeviceKind { Source, Mirror, Splitter, Receiver, Grate, RecordPanel, Mass, Turntable }
 
     /// <summary>8방향 (45° 단위). 0=동, 2=북, 4=서, 6=남. 그리드 y+ = 북쪽.</summary>
     public static class Dir8
@@ -41,8 +41,10 @@ namespace Lumen
         public bool on = true;            // 광원 점등 여부
         public float threshold = 0.5f;    // 수신기 최소 세기
         public int receiverIndex;         // 수신기 번호 (음정/표시용)
-        public int gravity;               // 질량체 종류: 0 별, 1 블랙홀, 2 화이트홀
-        public const int Star = 0, BlackHole = 1, WhiteHole = 2;
+        public int gravity;               // 질량체 종류: 0 별, 1 블랙홀, 2 화이트홀, 3 이색 물질
+        public const int Star = 0, BlackHole = 1, WhiteHole = 2, Exotic = 3;
+        /// <summary>옆을 지나는 빛을 밀어내는가 (음의 질량). 별·블랙홀·화이트홀은 모두 끌어당긴다.</summary>
+        public bool Repels => gravity == Exotic;
         public bool observed;             // 관측 수신기: 신호가 관측대에 동시에 도착해야 한다
 
         // 런타임 상태 (표시용)
@@ -54,7 +56,7 @@ namespace Lumen
         public float visAngle;          // 표시 각도 (도) — 회전 애니메이션 목표
         public float punch;             // 조작 직후 살짝 튀는 연출 (1 → 0)
 
-        public bool Interactable => (kind == DeviceKind.Source && rotatable) || kind == DeviceKind.RecordPanel ||
+        public bool Interactable => (kind == DeviceKind.Source && rotatable) || kind == DeviceKind.RecordPanel || kind == DeviceKind.Turntable ||
                                     ((kind == DeviceKind.Mirror || kind == DeviceKind.Splitter || kind == DeviceKind.Mass) && rotatable);
 
         public string DisplayName
@@ -67,9 +69,10 @@ namespace Lumen
                     case DeviceKind.Mirror: return rotatable ? "회전 거울" : "고정 거울";
                     case DeviceKind.Splitter: return "분할 거울";
                     case DeviceKind.Receiver: return observed ? "관측 수신기" : threshold > 0.75f ? "강한 수신기" : "수신기";
-                    case DeviceKind.Mass: return gravity == BlackHole ? "블랙홀" : gravity == WhiteHole ? "화이트홀" : "별";
-                    case DeviceKind.Grate: return "감쇠 격자";
+                    case DeviceKind.Mass: return gravity == BlackHole ? "블랙홀" : gravity == WhiteHole ? "화이트홀" : gravity == Exotic ? "이색 물질" : "별";
+                    case DeviceKind.Grate: return "편광 필터";
                     case DeviceKind.RecordPanel: return "기록 패널";
+                    case DeviceKind.Turntable: return "실험대 손잡이";
                 }
                 return "?";
             }
@@ -91,7 +94,17 @@ namespace Lumen
         public bool sourceOff;
         public bool sourceFixed;      // 광원을 끌 수 없다 (항상 점등)
         public int minObserved = 2;   // 동시에 도착해야 하는 관측 수신기 최소 개수
+        public string reveal = "";    // 실험 재현 연출: eclipse, gps, turntable
+        public string revealText = "";// 풀었을 때 보여 줄 실험 결과 한 줄
         public readonly List<string> grid = new List<string>();
+
+        /// <summary>그리드만 빼고 설정을 복사한다 (실험대를 돌린 방을 새로 만들 때).</summary>
+        public LevelData CopyWithoutGrid() => new LevelData
+        {
+            name = name, id = id, chapter = chapter, question = question, hint = hint, nudge = nudge,
+            hold = hold, sourceOff = false, sourceFixed = sourceFixed, minObserved = minObserved,
+            reveal = reveal, revealText = revealText,
+        };
     }
 
     public static class LevelLoader
@@ -145,6 +158,8 @@ namespace Lumen
                     case "source_off": cur.sourceOff = val == "1" || val == "true"; break;
                     case "observe": int.TryParse(val, out cur.minObserved); break;
                     case "source_fixed": cur.sourceFixed = val == "1" || val == "true"; break;
+                    case "reveal": cur.reveal = val; break;
+                    case "reveal_text": cur.revealText = val; break;
                 }
             }
             return list;
@@ -266,9 +281,9 @@ namespace Lumen
                             case DeviceKind.Mass:
                                 {
                                     var vn = ((Vector2)v).normalized;
-                                    if (dev.gravity == Device.WhiteHole)
+                                    if (dev.gravity == Device.WhiteHole || dev.gravity == Device.Exotic)
                                     {
-                                        // 화이트홀에는 아무것도 들어갈 수 없다: 표면에서 막힌다
+                                        // 화이트홀에는 아무것도 들어갈 수 없다 (이색 물질도 빛을 받아들이지 않는다): 표면에서 막힌다
                                         AddSeg(result, segStart, (Vector2)next - vn * 0.45f, I);
                                     }
                                     else
@@ -289,6 +304,7 @@ namespace Lumen
 
                             case DeviceKind.Source:
                             case DeviceKind.RecordPanel:
+                            case DeviceKind.Turntable:
                                 AddSeg(result, segStart, (Vector2)next - (Vector2)v * 0.3f, I);
                                 stop = true;
                                 break;
@@ -328,7 +344,7 @@ namespace Lumen
                     else if (masses.Count > 0)
                     {
                         // 중력 렌즈: 진행 방향의 바로 옆(수직) 칸에 질량체가 있으면 그쪽으로 45° 휜다
-                        // (화이트홀은 반대쪽으로 밀어낸다). 같은 질량체에는 한 번만. 둘 이상이면 상쇄된다.
+                        // (음의 질량인 이색 물질은 반대쪽으로 밀어낸다). 같은 질량체에는 한 번만. 둘 이상이면 상쇄된다.
                         int turn = 0, bit = 0, found = 0;
                         for (int side = -1; side <= 1; side += 2)
                         {
@@ -336,7 +352,7 @@ namespace Lumen
                             for (int mi = 0; mi < masses.Count && mi < 30; mi++)
                             {
                                 if (masses[mi].pos != np || ((mask >> mi) & 1) != 0) continue;
-                                found++; turn = masses[mi].gravity == Device.WhiteHole ? -side : side; bit = 1 << mi;
+                                found++; turn = masses[mi].Repels ? -side : side; bit = 1 << mi;
                             }
                         }
                         if (found == 1)

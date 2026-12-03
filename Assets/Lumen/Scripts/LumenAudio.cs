@@ -94,7 +94,7 @@ namespace Lumen
 
         /// <summary>질량체를 밀고 당길 때: 블랙홀은 낮게 꺼지는 소리, 화이트홀은 밝게 튀는 소리.</summary>
         public void MassMove(int gravity) => Play("mass" + gravity,
-            () => gravity == Device.WhiteHole ? Thump(180f, 420f, 0.35f) : Thump(110f, 48f, 0.45f), 0.55f);
+            () => gravity == Device.Exotic ? Thump(240f, 520f, 0.3f) : gravity == Device.WhiteHole ? Thump(180f, 420f, 0.35f) : Thump(110f, 48f, 0.45f), 0.55f);
 
         void PlayUi(string key, System.Func<float[]> make, float vol) => ui.PlayOneShot(Get(key, make), vol);
 

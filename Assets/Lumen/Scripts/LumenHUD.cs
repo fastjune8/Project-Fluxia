@@ -726,7 +726,8 @@ namespace Lumen
             var room = g.room;
             float w = 340 * s, pad = 14 * s;
             int n = room.receivers.Count;
-            float h = 150 * s + n * 30 * s + (room.HasObservers ? 52 * s : 0f);
+            bool turntable = room.data.reveal == "turntable";
+            float h = 150 * s + n * 30 * s + (room.HasObservers ? 52 * s : 0f) + (turntable ? 26 * s : 0f);
             var r = new Rect(18 * s, 18 * s, w, h);
             PanelBox(r);
             float x = r.x + pad, y = r.y + pad, iw = w - pad * 2;
@@ -768,6 +769,14 @@ namespace Lumen
                 y += 24 * s;
                 GUI.Label(new Rect(x, y, iw, 22 * s), "신호가 한꺼번에 닿아 크게 번쩍이는 자리를 찾으세요", small);
                 y += 28 * s;
+            }
+
+            if (turntable)
+            {
+                string m0 = g.measured[0] ? "<color=#9CFFC8>● 처음 방향</color>" : "<color=#8a95a8>○ 처음 방향</color>";
+                string m1 = g.measured[1] ? "<color=#9CFFC8>● 90° 돌린 방향</color>" : "<color=#8a95a8>○ 90° 돌린 방향</color>";
+                GUI.Label(new Rect(x, y, iw, 22 * s), $"측정  {m0}   {m1}", body);
+                y += 26 * s;
             }
 
             y += 4 * s;
@@ -851,8 +860,13 @@ namespace Lumen
                         break;
                     case DeviceKind.Mass:
                         line = f.gravity == Device.WhiteHole
-                            ? $"<b>화이트홀</b>  옆을 지나는 빛을 45° 밀어냄 · 블랙홀에 빠진 빛이 여기서 나옴      [{E}] 밀기   [{Q}] 당기기"
+                            ? $"<b>화이트홀</b>  옆을 지나는 빛을 45° 끌어당김 · 블랙홀에 빠진 빛이 여기서 나옴      [{E}] 밀기   [{Q}] 당기기"
+                            : f.gravity == Device.Exotic
+                            ? $"<b>이색 물질</b>  음의 질량 · 옆을 지나는 빛을 45° 밀어냄      [{E}] 밀기   [{Q}] 당기기"
                             : $"<b>블랙홀</b>  옆을 지나는 빛을 45° 끌어당김 · 정면의 빛은 삼켜 화이트홀로      [{E}] 밀기   [{Q}] 당기기";
+                        break;
+                    case DeviceKind.Turntable:
+                        line = $"<b>실험대 손잡이</b>  장치 전체를 90° 돌립니다 (에테르 바람은 그대로)      [{E}] 돌리기";
                         break;
                     case DeviceKind.RecordPanel:
                         line = g.track.state == TimeTrack.State.Recording
@@ -948,7 +962,7 @@ namespace Lumen
         void DrawWorldLabels(LumenGame g)
         {
             var cam = g.Cam;
-            if (cam == null) return;
+            if (cam == null || g.Turning) return;
             foreach (var d in g.room.Devices)
             {
                 string text = null;
@@ -963,6 +977,7 @@ namespace Lumen
                 else if (d.kind == DeviceKind.Mirror && !d.rotatable) { text = "고정"; y = 1.35f; }
                 else if (d.kind == DeviceKind.Splitter) text = "½ | ½";
                 else if (d.kind == DeviceKind.RecordPanel) text = "● REC";
+                else if (d.kind == DeviceKind.Turntable) text = "실험대 회전";
                 else if (d.kind == DeviceKind.Mass) { text = d.rotatable ? d.DisplayName : d.DisplayName + " · 고정"; y = 1.25f; }
                 else if (d.kind == DeviceKind.Source && !d.on) text = "광원 · 소등";
                 if (text == null) continue;
@@ -973,6 +988,18 @@ namespace Lumen
                 var r = new Rect(sp.x - size.x / 2 - 6 * s, Screen.height - sp.y - size.y / 2, size.x + 12 * s, size.y + 2 * s);
                 Fill(r, bg);
                 GUI.Label(r, text, label);
+            }
+
+            foreach (var (pos, text, col) in g.revealLabels)
+            {
+                var sp = cam.WorldToScreenPoint(pos);
+                if (sp.z < 0) continue;
+                var size = label.CalcSize(new GUIContent(text));
+                var r = new Rect(sp.x - size.x / 2 - 6 * s, Screen.height - sp.y - size.y / 2, size.x + 12 * s, size.y + 2 * s);
+                Fill(r, new Color(0.02f, 0.05f, 0.12f, 0.75f));
+                var st = new GUIStyle(label);
+                st.normal.textColor = col;
+                GUI.Label(r, text, st);
             }
 
             if (g.focus != null && g.mode == LumenGame.Mode.Playing)

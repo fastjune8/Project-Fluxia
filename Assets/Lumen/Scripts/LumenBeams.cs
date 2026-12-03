@@ -438,6 +438,14 @@ namespace Lumen
             }
         }
 
+        /// <summary>두 점을 잇는 선 (실험 재현 연출: 보이는 방향, 에테르 바람 등).</summary>
+        public void DrawLine(Vector3 a, Vector3 b, Color c, float width, bool dotted = false)
+        {
+            var lr = Get(dotted ? Art.LineMat(false, true) : Art.LineMat(false), width, c, dotted ? 0.35f : 0f);
+            lr.SetPosition(0, a);
+            lr.SetPosition(1, b);
+        }
+
         /// <summary>바닥에 눕힌 호 (수신기 세기 눈금). 각도는 도 단위.</summary>
         public void DrawArc(Vector3 center, float radius, float a0, float a1, Color c, float width)
         {

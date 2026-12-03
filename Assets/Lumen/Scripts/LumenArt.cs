@@ -26,6 +26,7 @@ namespace Lumen
         public static readonly Color WhiteHole = new Color(1.00f, 0.90f, 0.70f);  // 화이트홀: 따뜻한 흰빛
         public static readonly Color WhiteGold = new Color(1.00f, 0.72f, 0.30f);  // 화이트홀 고리·불꽃 (바닥과 대비)
         public static readonly Color Signal = new Color(0.60f, 1.00f, 0.78f);     // 관측 신호
+        public static readonly Color Exotic = new Color(1.00f, 0.32f, 0.78f);     // 이색 물질 (음의 질량)
 
         static Shader litShader, lineShader;
         static readonly Dictionary<string, Material> cache = new Dictionary<string, Material>();
@@ -181,6 +182,28 @@ namespace Lumen
             }
             softDot.Apply();
             return softDot;
+        }
+
+        static Texture2D polarizerTex;
+
+        /// <summary>편광 필터 렌즈: 둥근 유리 안의 평행한 줄무늬 (편광축).</summary>
+        public static Texture2D PolarizerTexture()
+        {
+            if (polarizerTex != null) return polarizerTex;
+            const int N = 64;
+            polarizerTex = new Texture2D(N, N, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+            for (int x = 0; x < N; x++)
+            for (int y = 0; y < N; y++)
+            {
+                float dx = (x + 0.5f) / N * 2 - 1, dy = (y + 0.5f) / N * 2 - 1;
+                float r = Mathf.Sqrt(dx * dx + dy * dy);
+                float inside = Mathf.Clamp01((1f - r) * 24f);
+                float stripe = Mathf.Abs(Mathf.Sin((x + 0.5f) / N * Mathf.PI * 7f)) > 0.75f ? 1f : 0.35f;
+                float a = inside * (0.35f + 0.5f * stripe);
+                polarizerTex.SetPixel(x, y, new Color(1f, 1f, 1f, a));
+            }
+            polarizerTex.Apply();
+            return polarizerTex;
         }
 
         /// <summary>폭 방향으로만 부드럽게 사라지는 선 (광선 후광).</summary>

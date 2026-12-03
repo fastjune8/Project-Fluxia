@@ -202,8 +202,11 @@ namespace Lumen
                 case 'm': { var x = New(DeviceKind.Mass); x.gravity = Device.Star; return x; }
                 case 'W': { var x = New(DeviceKind.Mass, 0, true); x.gravity = Device.WhiteHole; return x; }
                 case 'w': { var x = New(DeviceKind.Mass); x.gravity = Device.WhiteHole; return x; }
+                case 'X': { var x = New(DeviceKind.Mass, 0, true); x.gravity = Device.Exotic; return x; }
+                case 'x': { var x = New(DeviceKind.Mass); x.gravity = Device.Exotic; return x; }
                 case '%': return New(DeviceKind.Grate);
                 case 'T': return New(DeviceKind.RecordPanel);
+                case '@': return New(DeviceKind.Turntable);
             }
             return null;
 
@@ -396,25 +399,27 @@ namespace Lumen
                 }
                 case DeviceKind.Grate:
                 {
-                    Art.Prim(PrimitiveType.Cube, root, new Vector3(0, 0.03f, 0), new Vector3(0.9f, 0.06f, 0.9f), metal, "Base");
-                    Art.Prim(PrimitiveType.Cube, root, new Vector3(0, 0.9f, 0), new Vector3(0.9f, 0.06f, 0.9f), metal, "Top");
-                    for (int i = 0; i < 4; i++)
-                    for (int j = 0; j < 4; j++)
-                    {
-                        if (i != 0 && i != 3 && j != 0 && j != 3) continue;
-                        Art.Prim(PrimitiveType.Cube, root, new Vector3(-0.39f + i * 0.26f, 0.47f, -0.39f + j * 0.26f), new Vector3(0.05f, 0.86f, 0.05f), metal, "Bar");
-                    }
-                    Art.Prim(PrimitiveType.Cube, root, new Vector3(0, 0.47f, 0), new Vector3(0.7f, 0.5f, 0.7f),
-                        Art.Mat(new Color(0.3f, 0.32f, 0.38f), 0.5f, 0.3f), "Mesh").transform.localScale = new Vector3(0.6f, 0.05f, 0.6f);
+                    // 편광 필터: 받침 위의 둥근 렌즈. 평행한 줄무늬(편광축)가 비친다.
+                    Art.Prim(PrimitiveType.Cylinder, root, new Vector3(0, 0.04f, 0), new Vector3(0.5f, 0.04f, 0.5f), metal, "Base");
+                    Art.Prim(PrimitiveType.Cylinder, root, new Vector3(0, 0.22f, 0), new Vector3(0.06f, 0.18f, 0.06f), metal, "Post");
+                    var lens = new GameObject("Lens").transform;
+                    lens.SetParent(root, false);
+                    lens.localPosition = new Vector3(0, 0.58f, 0);
+                    lens.gameObject.AddComponent<Billboard>();
+                    var rim = Art.Prim(PrimitiveType.Cylinder, lens, Vector3.zero, new Vector3(0.66f, 0.02f, 0.66f), metal, "Rim");
+                    rim.transform.localRotation = Quaternion.Euler(90, 0, 0);
+                    var glass = Art.Prim(PrimitiveType.Quad, lens, new Vector3(0, 0, -0.025f), Vector3.one * 0.6f,
+                        Art.SpriteMat(Art.PolarizerTexture(), "polarizer_glass", new Color(0.75f, 0.85f, 1f, 0.9f)), "Glass");
+                    glass.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                     break;
                 }
                 case DeviceKind.Mass:
                 {
-                    bool white = d.gravity == Device.WhiteHole, black = d.gravity == Device.BlackHole;
-                    Color aura = white ? Art.WhiteHole : Art.Dilation;
+                    bool white = d.gravity == Device.WhiteHole, black = d.gravity == Device.BlackHole, exotic = d.gravity == Device.Exotic;
+                    Color aura = white ? Art.WhiteHole : exotic ? Art.Exotic : Art.Dilation;
                     // 중력 영향권: 빛이 휘는 주변 칸을 은은하게 표시 (질량체와 함께 움직인다)
                     var well = Art.Prim(PrimitiveType.Quad, root, new Vector3(0, 0.03f, 0), new Vector3(3.1f, 3.1f, 1f),
-                        Art.Additive(white ? "gravity_disc_white" : "gravity_disc", Art.SoftDot(), white ? Art.WhiteGold * 0.16f : aura * 0.45f), "Gravity");
+                        Art.Additive(white ? "gravity_disc_white" : exotic ? "gravity_disc_exotic" : "gravity_disc", Art.SoftDot(), white ? Art.WhiteGold * 0.16f : exotic ? Art.Exotic * 0.3f : aura * 0.45f), "Gravity");
                     well.transform.localRotation = Quaternion.Euler(90, 0, 0);
                     well.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                     var piv = new GameObject("Body").transform;
@@ -425,7 +430,7 @@ namespace Lumen
                     Art.Prim(PrimitiveType.Cylinder, root, new Vector3(0, 0.05f, 0), new Vector3(0.62f, 0.05f, 0.62f), d.rotatable ? baseMat : metal, "Base");
                     if (d.rotatable)
                         Art.Prim(PrimitiveType.Cylinder, root, new Vector3(0, 0.105f, 0), new Vector3(0.7f, 0.005f, 0.7f),
-                            Art.Mat(aura * 0.6f, 0f, 0.5f, aura * 0.5f, white ? "mass_ring_base_w" : "mass_ring_base"), "MoveRing");
+                            Art.Mat(aura * 0.6f, 0f, 0.5f, aura * 0.5f, white ? "mass_ring_base_w" : exotic ? "mass_ring_base_x" : "mass_ring_base"), "MoveRing");
                     if (black)
                     {
                         // 블랙홀: 검은 구 + 빛나는 강착 원반
@@ -435,6 +440,26 @@ namespace Lumen
                         disk.transform.localRotation = Quaternion.Euler(14, 0, 8);
                         var halo = Art.Prim(PrimitiveType.Quad, piv, Vector3.zero, Vector3.one * 1.3f,
                             Art.Additive("mass_halo", Art.SoftDot(), Art.Dilation * 1.4f), "Halo");
+                        halo.AddComponent<Billboard>();
+                    }
+                    else if (exotic)
+                    {
+                        // 이색 물질: 음의 질량 — 안쪽이 비어 보이는 분홍빛 결정 두 겹이 서로 반대로 돈다
+                        d.glowMat = Art.NewMat(new Color(0.08f, 0.02f, 0.06f), 0.3f, 0.95f, Art.Exotic * 1.6f);
+                        var a = Art.Prim(PrimitiveType.Cube, piv, Vector3.zero, Vector3.one * 0.3f, d.glowMat, "Core");
+                        a.transform.localRotation = Quaternion.Euler(45, 0, 45);
+                        var shell = new GameObject("Shell").transform;
+                        shell.SetParent(piv, false);
+                        shell.localRotation = Quaternion.Euler(0, 45, 0);
+                        var sm = Art.Mat(new Color(0.9f, 0.4f, 0.8f, 1f), 0.1f, 0.9f, Art.Exotic * 0.5f, "exotic_shell");
+                        for (int k = 0; k < 4; k++)
+                        {
+                            float ang = k * 90f;
+                            var shard = Art.Prim(PrimitiveType.Cube, shell, Quaternion.Euler(0, ang, 0) * new Vector3(0.34f, 0f, 0f), new Vector3(0.16f, 0.04f, 0.04f), sm, "Shard");
+                            shard.transform.localRotation = Quaternion.Euler(0, ang, 0);
+                        }
+                        var halo = Art.Prim(PrimitiveType.Quad, piv, Vector3.zero, Vector3.one * 1.2f,
+                            Art.Additive("exotic_halo", Art.SoftDot(), Art.Exotic * 1.0f), "Halo");
                         halo.AddComponent<Billboard>();
                     }
                     else if (white)
@@ -463,6 +488,24 @@ namespace Lumen
                     }
                     break;
                 }
+                case DeviceKind.Turntable:
+                {
+                    // 실험대 손잡이: 낮은 받침 위의 바퀴형 손잡이
+                    Art.Prim(PrimitiveType.Cylinder, root, new Vector3(0, 0.12f, 0), new Vector3(0.6f, 0.12f, 0.6f), Art.Mat(Art.WallCol, 0.1f, 0.5f), "Stand");
+                    var piv = new GameObject("Wheel").transform;
+                    piv.SetParent(root, false);
+                    piv.localPosition = new Vector3(0, 0.3f, 0);
+                    d.pivot = piv;
+                    d.glowMat = Art.NewMat(new Color(0.3f, 0.35f, 0.45f), 0.6f, 0.7f, Art.Signal * 0.3f);
+                    Art.Prim(PrimitiveType.Cylinder, piv, Vector3.zero, new Vector3(0.62f, 0.03f, 0.62f), d.glowMat, "Rim");
+                    for (int k = 0; k < 3; k++)
+                    {
+                        var spoke = Art.Prim(PrimitiveType.Cube, piv, new Vector3(0, 0.03f, 0), new Vector3(0.58f, 0.04f, 0.06f), metal, "Spoke");
+                        spoke.transform.localRotation = Quaternion.Euler(0, k * 60f, 0);
+                    }
+                    Art.Prim(PrimitiveType.Cylinder, piv, new Vector3(0.24f, 0.12f, 0), new Vector3(0.07f, 0.1f, 0.07f), metal, "Handle");
+                    break;
+                }
                 case DeviceKind.RecordPanel:
                 {
                     Art.Prim(PrimitiveType.Cube, root, new Vector3(0, 0.3f, 0), new Vector3(0.7f, 0.6f, 0.5f), Art.Mat(Art.WallCol, 0.1f, 0.5f), "Console");
@@ -479,6 +522,65 @@ namespace Lumen
         // 상태 표시
         // --------------------------------------------------------------
         public void OpenDoor() => doorOpen = true;
+
+        // --------------------------------------------------------------
+        // 실험대 회전 (마이컬슨-몰리): 지금 상태 그대로 방 전체를 반시계 90° 돌린 방 데이터
+        // 그리드 (x, y) → (Height-1-y, x). 방향은 +2(90°), 거울 선 각도도 +2(90°).
+        // --------------------------------------------------------------
+        public LevelData RotatedCCW()
+        {
+            int w2 = Height, h2 = Width;
+            var rows = new char[h2][];
+            for (int r = 0; r < h2; r++) { rows[r] = new char[w2]; for (int c = 0; c < w2; c++) rows[r][c] = ' '; }
+            for (int x = 0; x < Width; x++)
+            for (int y = 0; y < Height; y++)
+            {
+                int nx = Height - 1 - y, ny = x;
+                rows[h2 - 1 - ny][nx] = CharAt(x, y);
+            }
+            var nd = data.CopyWithoutGrid();
+            foreach (var row in rows) nd.grid.Add(new string(row));
+            return nd;
+        }
+
+        /// <summary>돌린 뒤의 칸 좌표.</summary>
+        public Vector2Int RotatedPos(Vector2Int p) => new Vector2Int(Height - 1 - p.y, p.x);
+
+        char CharAt(int x, int y)
+        {
+            var d = devAt[x, y];
+            if (d != null)
+            {
+                int m = (d.orient + 2) % 4;
+                switch (d.kind)
+                {
+                    case DeviceKind.Source: return ">^<v"[((d.orient + 2) % 8) / 2];
+                    case DeviceKind.Mirror: return d.rotatable ? "-/|\\"[m] : (m == 1 ? 'F' : 'G');
+                    case DeviceKind.Splitter: return "hjik"[m];
+                    case DeviceKind.Receiver: return d.observed ? 'o' : d.threshold > 0.75f ? 'R' : 'r';
+                    case DeviceKind.Grate: return '%';
+                    case DeviceKind.RecordPanel: return 'T';
+                    case DeviceKind.Turntable: return '@';
+                    case DeviceKind.Mass:
+                        switch (d.gravity)
+                        {
+                            case Device.BlackHole: return d.rotatable ? 'M' : 'b';
+                            case Device.WhiteHole: return d.rotatable ? 'W' : 'w';
+                            case Device.Exotic: return d.rotatable ? 'X' : 'x';
+                            default: return 'm';
+                        }
+                }
+            }
+            switch (cells[x, y])
+            {
+                case Cell.Wall: return '#';
+                case Cell.Void: return ' ';
+                case Cell.Door: return 'D';
+                case Cell.Exit: return 'E';
+                case Cell.Pad: return 'O';
+                default: return '.';
+            }
+        }
 
         public void UpdateVisuals(TimeTrack track, Vector2Int padLit = default, bool padOk = false)
         {
@@ -535,7 +637,8 @@ namespace Lumen
                         float eat = Mathf.Clamp01(d.liveIntensity);
                         if (d.glowMat != null)
                         {
-                            Color e = d.gravity == Device.BlackHole ? Art.Dilation * (2.2f + 3.5f * eat * (1f + 0.25f * Mathf.Sin(tm * 9f)))
+                            Color e = d.gravity == Device.Exotic ? Art.Exotic * (1.4f + 0.5f * Mathf.Sin(tm * 2.3f))
+                                    : d.gravity == Device.BlackHole ? Art.Dilation * (2.2f + 3.5f * eat * (1f + 0.25f * Mathf.Sin(tm * 9f)))
                                     : d.gravity == Device.WhiteHole ? Art.WhiteHole * (1.5f + 2.0f * eat * (1f + 0.3f * Mathf.Sin(tm * 7f)))
                                     : new Color(0.7f, 0.85f, 1f) * (3.2f + 2.5f * eat);
                             Art.SetEmission(d.glowMat, e);
@@ -543,7 +646,7 @@ namespace Lumen
                         if (d.pivot != null)
                         {
                             float spin = d.gravity == Device.Star ? 15f + 60f * eat : 50f + 260f * eat;
-                            d.pivot.Rotate(0, (d.gravity == Device.WhiteHole ? -spin : spin) * dt, 0, Space.World);
+                            d.pivot.Rotate(0, (d.gravity == Device.WhiteHole || d.gravity == Device.Exotic ? -spin : spin) * dt, 0, Space.World);
                             d.pivot.localPosition = new Vector3(0, 0.55f + (ReduceMotion ? 0f : 0.05f * Mathf.Sin(tm * 1.3f + d.id)), 0);
                         }
                         break;

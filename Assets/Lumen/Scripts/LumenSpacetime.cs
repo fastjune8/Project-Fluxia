@@ -135,8 +135,9 @@ namespace Lumen
             foreach (var m in room.masses)
             {
                 Vector2 c = m.view != null ? new Vector2(m.view.transform.localPosition.x, m.view.transform.localPosition.z) : (Vector2)m.pos;
-                float s = m.gravity == Device.BlackHole ? 0.48f : m.gravity == Device.WhiteHole ? -0.32f : 0.34f;
-                Color tint = m.gravity == Device.WhiteHole ? Art.WhiteGold : Art.Dilation;
+                // 별·블랙홀·화이트홀은 끌어당기고, 음의 질량인 이색 물질만 밀어낸다
+                float s = m.gravity == Device.BlackHole ? 0.48f : m.gravity == Device.Exotic ? -0.32f : 0.34f;
+                Color tint = m.gravity == Device.WhiteHole ? Art.WhiteGold : m.gravity == Device.Exotic ? Art.Exotic : Art.Dilation;
                 wells.Add((c, s, tint));
             }
 

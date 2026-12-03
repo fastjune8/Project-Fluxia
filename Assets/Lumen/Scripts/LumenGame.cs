@@ -26,6 +26,13 @@ namespace Lumen
         public readonly TimeTrack track = new TimeTrack();
         public TraceResult live, preview, ghost;
         public Device focus;
+        // 실험 재현 연출: 월드 위치에 띄울 이름표 (HUD가 그린다)
+        public readonly List<(Vector3 pos, string text, Color col)> revealLabels = new List<(Vector3, string, Color)>();
+        // 마이컬슨-몰리: 실험대를 돌린 횟수, 방향별 측정 완료 여부
+        public int turnCount;
+        public readonly bool[] measured = new bool[2];
+        bool turning;
+        public bool Turning => turning;
         public float holdTimer;
         public bool solved;
         public int hintStage;        // 0 = 없음, 1 = 방향 힌트 + 연결선, 2 = 구체적 힌트
@@ -231,6 +238,9 @@ namespace Lumen
             holdTimer = 0f;
             solved = false;
             idleTimer = 0f;
+            turnCount = 0;
+            measured[0] = measured[1] = false;
+            turning = false;
             hintStage = 0;
             hintPrompt = false;
             pulses.Clear();
@@ -435,7 +445,7 @@ namespace Lumen
 
             if (room != null)
             {
-                if (mode != Mode.Playing && mode != Mode.Paused) player.Move(Vector3.zero, room, dt);
+                if (mode != Mode.Playing && mode != Mode.Paused && !turning) player.Move(Vector3.zero, room, dt);
                 Evaluate(mode == Mode.Playing ? dt : 0f);
                 room.UpdateVisuals(track, padCell, onPad && simultaneous);
                 DrawBeams();
@@ -578,11 +588,16 @@ namespace Lumen
                     d.punch = 1f;
                     break;
                 case DeviceKind.Mass:
-                    if (!d.rotatable) { sfx.Denied(); Toast("별은 움직일 수 없습니다"); return; }
+                    if (!d.rotatable) { sfx.Denied(); Toast(d.gravity == Device.Star ? "별은 움직일 수 없습니다" : $"고정된 {d.DisplayName}입니다"); return; }
                     if (!MoveMass(d, step)) { sfx.Denied(); Toast(step > 0 ? "그쪽으로는 밀 수 없습니다" : "당길 공간이 없습니다"); return; }
                     sfx.MassMove(d.gravity);
-                    AddPulse(new Vector3(d.pos.x, 0.06f, d.pos.y), d.gravity == Device.WhiteHole ? Art.WhiteHole : Art.Dilation, 1.1f, 0.45f, 0.05f);
+                    AddPulse(new Vector3(d.pos.x, 0.06f, d.pos.y), d.gravity == Device.WhiteHole ? Art.WhiteHole : d.gravity == Device.Exotic ? Art.Exotic : Art.Dilation, 1.1f, 0.45f, 0.05f);
                     if (room.spacetime != null) room.spacetime.Ripple(d.pos, d.gravity == Device.BlackHole ? 1.3f : 1f);
+                    break;
+                case DeviceKind.Turntable:
+                    if (step < 0) return;
+                    if (solved) { sfx.Denied(); Toast("측정을 모두 마쳤습니다"); return; }
+                    StartCoroutine(RotateApparatus());
                     break;
                 case DeviceKind.RecordPanel:
                     if (step < 0) return;
@@ -766,6 +781,24 @@ namespace Lumen
             else holdTimer = 0f;
             sfx.SetHold(Mathf.Clamp01(holdTimer / Mathf.Max(room.data.hold, 0.01f)), allLit && mode == Mode.Playing);
 
+            if (allLit && holdTimer >= room.data.hold && room.data.reveal == "turntable")
+            {
+                // 마이컬슨-몰리: 실험대의 두 방향 모두에서 동시 도착을 확인해야 끝난다
+                int o = turnCount % 2;
+                if (!measured[o])
+                {
+                    measured[o] = true;
+                    flash = 0.2f;
+                    sfx.ReceiverOn(0, false);
+                    var pc = new Vector3(padCell.x, 0.08f, padCell.y);
+                    AddPulse(pc, Art.Signal, 2.0f, 1.0f, 0.08f);
+                    if (!(measured[0] && measured[1]))
+                        Toast(o == 0 ? "측정 1: 두 팔의 빛이 동시에 도착 — 이제 실험대를 90° 돌려 다시 재 보세요"
+                                     : "측정 1: 두 팔의 빛이 동시에 도착 — 처음 방향으로 돌려 다시 재 보세요", 4.5f);
+                }
+                if (!(measured[0] && measured[1])) { holdTimer = room.data.hold; return; }
+            }
+
             if (allLit && holdTimer >= room.data.hold)
             {
                 solved = true;
@@ -777,7 +810,8 @@ namespace Lumen
                 if (settings.screenShake && !settings.reduceMotion) iso.Shake(0.12f);
                 foreach (var r in room.receivers) AddPulse(new Vector3(r.pos.x, 0.08f, r.pos.y), Art.LiveBeam, 2.6f, 1.1f, 0.08f);
                 foreach (var dp in room.DoorCells) AddPulse(new Vector3(dp.x, 0.08f, dp.y), Color.white, 2.2f, 1.2f, 0.08f);
-                Toast("문이 열렸습니다 — 빛나는 출구로", 3f);
+                if (!string.IsNullOrEmpty(room.data.revealText)) Toast(room.data.revealText, 7f);
+                else Toast("문이 열렸습니다 — 빛나는 출구로", 3f);
                 LogMetrics();
             }
         }
@@ -785,8 +819,11 @@ namespace Lumen
         void DrawBeams()
         {
             beams.Begin();
+            revealLabels.Clear();
+            if (turning) { beams.End(); return; }   // 실험대가 도는 동안: 빛은 다시 맞춘 뒤에 그린다
             if (mode != Mode.Title)
             {
+                DrawReveal();
                 beams.DrawLive(live);
                 if (preview != null) beams.DrawPreview(preview);
                 if (ghost != null) beams.DrawGhost(ghost);
@@ -836,6 +873,151 @@ namespace Lumen
                 Color col = simultaneous ? Art.Signal : new Color(1f, 0.55f, 0.5f, 0.8f);
                 beams.DrawRing(c, 0.42f + 0.03f * Mathf.Sin(t * 5f), col, 0.05f);
             }
+        }
+
+        // ==============================================================
+        // 실험 재현 연출
+        // ==============================================================
+        void DrawReveal()
+        {
+            switch (room.data.reveal)
+            {
+                case "eclipse": RevealEclipse(); break;
+                case "gps": RevealGps(); break;
+                case "turntable": RevealEther(); break;
+            }
+        }
+
+        static Vector3 W(Vector2 p, float y) => new Vector3(p.x, y, p.y);
+
+        /// <summary>
+        /// 일식 (1919 에딩턴): 망원경에 닿은 별빛을 거꾸로 곧게 늘이면 '보이는 별의 자리'가 나온다.
+        /// 빛이 태양 곁에서 휘었으므로, 보이는 자리는 실제 자리에서 벗어나 있다.
+        /// </summary>
+        void RevealEclipse()
+        {
+            Device src = null, scope = null;
+            foreach (var d in room.Devices)
+            {
+                if (d.kind == DeviceKind.Source && src == null) src = d;
+                if (d.kind == DeviceKind.Receiver && scope == null) scope = d;
+            }
+            if (src == null || scope == null) return;
+            const float y = 0.55f;
+            revealLabels.Add((W(src.pos, 1.15f), "실제 별의 자리", new Color(1f, 0.75f, 0.45f)));
+            if (!scope.lit) return;
+
+            // 망원경으로 들어온 마지막 빛줄기의 방향
+            Vector2 dir = Vector2.zero;
+            foreach (var s in live.segs)
+                if ((s.b - (Vector2)scope.pos).sqrMagnitude < 0.01f && (s.b - s.a).sqrMagnitude > 0.01f) { dir = (s.b - s.a).normalized; break; }
+            if (dir == Vector2.zero) return;
+            float L = Vector2.Distance(src.pos, scope.pos);
+            Vector2 seen = (Vector2)scope.pos - dir * L;
+            float t = Time.time;
+            // 보이는 방향(점선)과 실제 방향(희미한 주황 점선)
+            beams.DrawLine(W(scope.pos, y), W(seen, y), new Color(1f, 1f, 1f, 0.75f), 0.05f, true);
+            beams.DrawLine(W(scope.pos, y), W(src.pos, y), new Color(1f, 0.6f, 0.3f, 0.35f), 0.035f, true);
+            // 보이는 별: 맥동하는 고리 두 겹
+            beams.DrawRing(W(seen, y), 0.22f + 0.05f * Mathf.Sin(t * 4f), new Color(1f, 1f, 1f, 0.9f), 0.05f);
+            beams.DrawRing(W(seen, y), 0.42f, new Color(1f, 0.9f, 0.7f, 0.35f), 0.03f);
+            revealLabels.Add((W(seen, 1.0f), "보이는 별의 자리", Color.white));
+        }
+
+        /// <summary>
+        /// GPS: 관측대 위에서, 세 위성에서 같은 순간 출발한 신호가 가장 가까운 위성의 신호가 닿는 순간까지 퍼진 원을 그린다.
+        /// 거리가 모두 같으면 세 원이 내 자리 한 점에서 만난다 — 위치가 정해진다.
+        /// </summary>
+        void RevealGps()
+        {
+            if (!onPad || observedLit < 2) return;
+            float rmin = float.MaxValue;
+            foreach (var r in room.receivers)
+                if (r.observed && r.lit) rmin = Mathf.Min(rmin, Vector2.Distance(r.pos, padCell));
+            bool ok = simultaneous && observedLit >= Mathf.Max(2, room.data.minObserved);
+            foreach (var r in room.receivers)
+            {
+                if (!r.observed || !r.lit) continue;
+                Color c = ok ? new Color(Art.Signal.r, Art.Signal.g, Art.Signal.b, 0.75f) : new Color(1f, 1f, 1f, 0.25f);
+                beams.DrawRing(W(r.pos, 0.09f), rmin, c, ok ? 0.05f : 0.03f);
+            }
+            if (ok)
+            {
+                // 위치 핀
+                var p = W(padCell, 0.1f);
+                beams.DrawLine(p, p + Vector3.up * 1.4f, Art.Signal, 0.05f);
+                beams.DrawRing(p + Vector3.up * 1.4f, 0.14f, Art.Signal, 0.06f);
+                revealLabels.Add((p + Vector3.up * 1.75f, "위치 확정", Art.Signal));
+            }
+        }
+
+        /// <summary>마이컬슨-몰리: 방에 고정된 '에테르 바람'(가설)이 동쪽으로 분다. 실험대를 돌려도 바람은 그대로다.</summary>
+        void RevealEther()
+        {
+            float t = Time.time;
+            float w = room.Width + 2f, h = room.Height;
+            for (int i = 0; i < 16; i++)
+            {
+                float z = Mathf.Repeat(i * 0.618f * h, h) - 0.5f;
+                float x = Mathf.Repeat(t * 1.6f + i * 3.7f, w) - 1.5f;
+                float a = 0.22f * Mathf.Sin(Mathf.Clamp01((x + 1.5f) / w) * Mathf.PI);
+                var c = new Color(0.8f, 0.9f, 1f, a);
+                var head = new Vector3(x + 0.7f, 1.2f, z);
+                beams.DrawLine(new Vector3(x, 1.2f, z), head, c, 0.03f);
+                // 화살촉: 바람이 부는 방향을 보여 준다
+                beams.DrawLine(head, head + new Vector3(-0.2f, 0f, 0.14f), c, 0.03f);
+                beams.DrawLine(head, head + new Vector3(-0.2f, 0f, -0.14f), c, 0.03f);
+            }
+            revealLabels.Add((new Vector3(-1.2f, 1.3f, (room.Height - 1) * 0.5f), "에테르 바람 (가설)", new Color(0.8f, 0.9f, 1f)));
+        }
+
+        /// <summary>마이컬슨-몰리: 방 전체(실험대)를 반시계 90° 돌린다. 에테르 바람과 카메라는 그대로.</summary>
+        IEnumerator RotateApparatus()
+        {
+            var prevMode = mode;
+            mode = Mode.Transition;
+            turning = true;
+            focus = null;
+            sfx.MassMove(Device.BlackHole);
+            var rt = room.transform;
+            float H = room.Height;
+            var pivot = new Vector3((H - 1) * 0.5f, 0f, (H - 1) * 0.5f);
+            Vector3 p0 = player.transform.position;
+            float t = 0f;
+            const float dur = 1.2f;
+            while (t < dur)
+            {
+                t += Time.deltaTime;
+                var q = Quaternion.Euler(0f, -90f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t / dur)), 0f);
+                rt.localRotation = q;
+                rt.localPosition = pivot - q * pivot;
+                player.transform.position = pivot + q * (p0 - pivot);
+                yield return null;
+            }
+
+            // 지금 상태 그대로 돌린 방을 새로 만든다 (광원 켜짐 상태도 옮긴다)
+            var onState = new Dictionary<Vector2Int, bool>();
+            foreach (var d in room.Devices) if (d.kind == DeviceKind.Source) onState[room.RotatedPos(d.pos)] = d.on;
+            var data = room.RotatedCCW();
+            Destroy(room.gameObject);
+            var go = new GameObject("Room " + roomIndex);
+            go.transform.SetParent(world, false);
+            room = go.AddComponent<Room>();
+            room.Build(data);
+            foreach (var d in room.Devices) if (d.kind == DeviceKind.Source && onState.TryGetValue(d.pos, out bool on)) d.on = on;
+            player.Place(pivot + Quaternion.Euler(0f, -90f, 0f) * (p0 - pivot));
+            iso.Frame(room, false);
+            track.Clear();
+            undo.Clear();
+            holdTimer = 0f;
+            pulses.Clear();
+            ghost = null;
+            lastSig = "";
+            turnCount++;
+            Recompute();
+            turning = false;
+            mode = prevMode == Mode.Transition ? Mode.Playing : prevMode;
+            Toast(turnCount % 2 == 1 ? "실험대를 90° 돌렸습니다 — 에테르 바람에 대해 두 팔의 방향이 바뀌었습니다" : "실험대를 처음 방향으로 돌렸습니다", 3f);
         }
 
         const float SignalPeriod = 2.2f, SignalSpeed = 3.2f;
