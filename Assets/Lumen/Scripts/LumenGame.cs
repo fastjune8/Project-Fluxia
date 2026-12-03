@@ -1,0 +1,782 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.Rendering.Universal;
+
+namespace Lumen
+{
+    /// <summary>
+    /// LUMEN 게임 진행: 방 로딩, 입력, 퍼즐 판정(동시 점등 + 유지 시간), 빛 트랙, 되돌리기, 힌트, 저장, 측정.
+    /// 어떤 씬에서든 Play를 누르면 자동으로 부팅된다.
+    /// </summary>
+    public class LumenGame : MonoBehaviour
+    {
+        public static LumenGame I;
+
+        public enum Mode { Title, Playing, Paused, Transition, Ending }
+
+        // ---- 상태 (HUD가 읽는다) ----
+        public Mode mode = Mode.Title;
+        public List<LevelData> levels = new List<LevelData>();
+        public int roomIndex;
+        public int maxUnlocked;
+        public Room room;
+        public readonly TimeTrack track = new TimeTrack();
+        public TraceResult live, preview, ghost;
+        public Device focus;
+        public float holdTimer;
+        public bool solved;
+        public int hintLevel;
+        public bool hintForced;
+        public float fade = 1f;
+        public string toast;
+        public float toastTime;
+        public float titleCardTime;
+        public float resetHold;      // R 길게 누르기 진행도 (0..1)
+
+        // ---- 상대성 ----
+        public const float SimTolerance = 0.05f;
+        public bool onPad;           // 관측대 위에 서 있는가
+        public Vector2Int padCell;
+        public bool simultaneous;    // 점등된 관측 수신기의 신호가 동시에 도착하는가
+        public float simSpread;      // 가장 먼 신호와 가장 가까운 신호의 거리 차 (칸)
+        public int observedLit;
+
+        // ---- 측정 ----
+        public float roomTime;
+        public int restarts;
+        bool trackUsed, hintUsed;
+        float idleTimer;
+        public float totalTime;
+
+        // ---- 구성 요소 ----
+        PlayerAvatar player;
+        Dreamscape dream;
+        IsoCamera iso;
+        BeamView beams;
+        LumenAudio sfx;
+        Transform world;
+        readonly Stack<int[]> undo = new Stack<int[]>();
+        string lastSig = "";
+        float rDownTime = -1f;
+        bool resetFired;
+        float stickCooldown;
+
+        const string SaveRoomKey = "lumen.room";
+        const string SaveMaxKey = "lumen.max";
+
+        public bool HasSave => PlayerPrefs.HasKey(SaveRoomKey);
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Boot()
+        {
+            if (FindAnyObjectByType<LumenGame>() != null) return;
+            new GameObject("LUMEN").AddComponent<LumenGame>();
+        }
+
+        void Awake()
+        {
+            I = this;
+            Application.targetFrameRate = 60;
+
+            // 카메라: 씬의 메인 카메라를 재사용 (URP 설정 유지)
+            var cam = Camera.main;
+            if (cam == null)
+            {
+                cam = new GameObject("Main Camera").AddComponent<Camera>();
+                cam.tag = "MainCamera";
+                cam.gameObject.AddComponent<AudioListener>();
+            }
+            var camData = cam.GetUniversalAdditionalCameraData();
+            if (camData != null) camData.renderPostProcessing = true;
+            iso = cam.gameObject.GetComponent<IsoCamera>();
+            if (iso == null) iso = cam.gameObject.AddComponent<IsoCamera>();
+            iso.Setup(cam);
+
+            // 조명: 환경광은 억제, 빛 자체가 주된 색원
+            Light sun = null;
+            foreach (var l in FindObjectsByType<Light>())
+                if (l.type == LightType.Directional) { sun = l; break; }
+            if (sun == null)
+            {
+                sun = new GameObject("Directional Light").AddComponent<Light>();
+                sun.type = LightType.Directional;
+            }
+            sun.transform.rotation = Quaternion.Euler(55f, -35f, 0f);
+            sun.intensity = 1.1f;
+            sun.color = new Color(0.97f, 0.97f, 1f);
+            sun.shadows = LightShadows.Soft;
+            sun.shadowStrength = 0.55f;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = new Color(0.55f, 0.6f, 0.7f);
+            RenderSettings.ambientEquatorColor = new Color(0.4f, 0.44f, 0.5f);
+            RenderSettings.ambientGroundColor = new Color(0.2f, 0.22f, 0.26f);
+            RenderSettings.fog = false;
+
+            world = new GameObject("World").transform;
+            world.SetParent(transform, false);
+            beams = new GameObject("Beams").AddComponent<BeamView>();
+            beams.transform.SetParent(transform, false);
+            player = PlayerAvatar.Create(world);
+            player.gameObject.SetActive(false);
+            sfx = gameObject.AddComponent<LumenAudio>();
+            gameObject.AddComponent<LumenHUD>();
+            dream = Dreamscape.Create(transform, cam);   // 몽환 레이어 (조명·안개·후처리 포함)
+
+            levels = LevelLoader.Load();
+            roomIndex = Mathf.Clamp(PlayerPrefs.GetInt(SaveRoomKey, 0), 0, Mathf.Max(0, levels.Count - 1));
+            maxUnlocked = Mathf.Clamp(PlayerPrefs.GetInt(SaveMaxKey, 0), 0, Mathf.Max(0, levels.Count - 1));
+            sfx.SetAmbience(0);
+
+            // 타이틀 배경용으로 첫 방(또는 저장된 방)을 미리 깔아 둔다
+            if (levels.Count > 0) LoadRoom(roomIndex, false, showCard: false);
+            mode = Mode.Title;
+        }
+
+        // ==============================================================
+        // 방 관리
+        // ==============================================================
+        void LoadRoom(int index, bool isRestart, bool showCard = true)
+        {
+            if (room != null) Destroy(room.gameObject);
+            roomIndex = index;
+            var go = new GameObject("Room " + index);
+            go.transform.SetParent(world, false);
+            room = go.AddComponent<Room>();
+            room.Build(levels[index]);
+
+            player.gameObject.SetActive(true);
+            player.Place(Room.ToWorld(room.playerStart));
+            iso.Frame(room, true);
+
+            track.Clear();
+            undo.Clear();
+            holdTimer = 0f;
+            solved = false;
+            idleTimer = 0f;
+            hintLevel = 0;
+            hintForced = false;
+            ghost = null;
+            focus = null;
+            lastSig = "";
+            if (!isRestart)
+            {
+                roomTime = 0f;
+                restarts = 0;
+                trackUsed = hintUsed = false;
+            }
+            Recompute();
+            sfx.SetAmbience(levels[index].chapter.StartsWith("0") || levels[index].chapter.StartsWith("1") ? 0 : 1);
+
+            PlayerPrefs.SetInt(SaveRoomKey, index);
+            maxUnlocked = Mathf.Max(maxUnlocked, index);
+            PlayerPrefs.SetInt(SaveMaxKey, maxUnlocked);
+            PlayerPrefs.Save();
+
+            if (showCard) titleCardTime = 3.2f;
+        }
+
+        void Recompute()
+        {
+            live = Tracer.Trace(room, false);
+            foreach (var m in room.masses) m.liveIntensity = 0f;
+            foreach (var ab in live.absorbs)
+            {
+                var md = room.Devices[ab.massId];
+                md.liveIntensity = Mathf.Max(md.liveIntensity, ab.intensity);
+            }
+            foreach (var em in live.emits)
+            {
+                var md = room.Devices[em.massId];
+                md.liveIntensity = Mathf.Max(md.liveIntensity, em.intensity);
+            }
+            bool anyOff = false;
+            foreach (var d in room.Devices) if (d.kind == DeviceKind.Source && !d.on) anyOff = true;
+            preview = anyOff ? Tracer.Trace(room, true) : null;
+
+            string sig = live.Signature();
+            if (sig != lastSig)
+            {
+                lastSig = sig;
+                track.Capture(live);   // 기록 중이면 이벤트로 저장
+                idleTimer = 0f;        // 유의미한 상태 변화
+            }
+        }
+
+        // ==============================================================
+        // 메뉴 동작 (HUD에서 호출)
+        // ==============================================================
+        public void StartGame(bool fromBeginning)
+        {
+            if (fromBeginning)
+            {
+                PlayerPrefs.DeleteKey(SaveRoomKey);
+                totalTime = 0f;
+                StartCoroutine(GoTo(0));
+            }
+            else StartCoroutine(GoTo(roomIndex));
+        }
+
+        public void Resume() { if (mode == Mode.Paused) mode = Mode.Playing; }
+
+        public void RestartRoom()
+        {
+            restarts++;
+            sfx.RoomReset();
+            LoadRoom(roomIndex, true, showCard: false);
+            mode = Mode.Playing;
+            Toast("방을 초기화했습니다");
+        }
+
+        public void SelectRoom(int i)
+        {
+            if (i < 0 || i > maxUnlocked || i >= levels.Count) return;
+            StartCoroutine(GoTo(i));
+        }
+
+        /// <summary>챕터 목록: (표시 이름, 첫 방 번호). levels.txt의 chapter 값으로 묶는다.</summary>
+        public List<(string label, int first)> Chapters()
+        {
+            var list = new List<(string, int)>();
+            for (int i = 0; i < levels.Count; i++)
+                if (i == 0 || levels[i].chapter != levels[i - 1].chapter) list.Add((levels[i].chapter, i));
+            return list;
+        }
+
+        public int ChapterOf(int roomIdx)
+        {
+            var ch = Chapters();
+            int c = 0;
+            for (int i = 0; i < ch.Count; i++) if (ch[i].first <= roomIdx) c = i;
+            return c;
+        }
+
+        /// <summary>챕터 건너뛰기: 잠금과 상관없이 해당 챕터 첫 방으로 이동하고, 그 앞 방들을 모두 해금한다.</summary>
+        public void JumpToChapter(int chapterIdx)
+        {
+            var ch = Chapters();
+            if (chapterIdx < 0 || chapterIdx >= ch.Count || mode == Mode.Transition) return;
+            int first = ch[chapterIdx].first;
+            maxUnlocked = Mathf.Max(maxUnlocked, first);
+            PlayerPrefs.SetInt(SaveMaxKey, maxUnlocked);
+            PlayerPrefs.Save();
+            StartCoroutine(GoTo(first));
+        }
+
+        public void Quit()
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
+        }
+
+        IEnumerator GoTo(int index)
+        {
+            mode = Mode.Transition;
+            while (fade < 1f) { fade = Mathf.MoveTowards(fade, 1f, Time.unscaledDeltaTime * 3f); yield return null; }
+            LoadRoom(index, false);
+            yield return null;
+            mode = Mode.Playing;
+            while (fade > 0f) { fade = Mathf.MoveTowards(fade, 0f, Time.unscaledDeltaTime * 2f); yield return null; }
+        }
+
+        IEnumerator CompleteRoom()
+        {
+            mode = Mode.Transition;
+            sfx.NextRoom();
+            while (fade < 1f) { fade = Mathf.MoveTowards(fade, 1f, Time.unscaledDeltaTime * 2.2f); yield return null; }
+            if (roomIndex + 1 >= levels.Count)
+            {
+                mode = Mode.Ending;
+                PlayerPrefs.SetInt(SaveRoomKey, 0);
+                PlayerPrefs.Save();
+                while (fade > 0f) { fade = Mathf.MoveTowards(fade, 0f, Time.unscaledDeltaTime * 1.5f); yield return null; }
+                yield break;
+            }
+            LoadRoom(roomIndex + 1, false);
+            maxUnlocked = Mathf.Max(maxUnlocked, roomIndex);
+            PlayerPrefs.SetInt(SaveMaxKey, maxUnlocked);
+            yield return null;
+            mode = Mode.Playing;
+            while (fade > 0f) { fade = Mathf.MoveTowards(fade, 0f, Time.unscaledDeltaTime * 2f); yield return null; }
+        }
+
+        public void Toast(string msg, float time = 2.2f)
+        {
+            toast = msg;
+            toastTime = time;
+        }
+
+        // ==============================================================
+        // 루프
+        // ==============================================================
+        void Update()
+        {
+            float dt = Time.deltaTime;
+            var kb = Keyboard.current;
+            var gp = Gamepad.current;
+            toastTime -= dt;
+            titleCardTime -= dt;
+
+            if (mode == Mode.Title)
+            {
+                fade = Mathf.MoveTowards(fade, 0.35f, dt);
+                if (Pressed(kb, Key.Enter) || Pressed(kb, Key.Space) || (gp != null && gp.startButton.wasPressedThisFrame))
+                    StartGame(false);
+            }
+            else if (mode == Mode.Paused)
+            {
+                if (Pressed(kb, Key.Escape) || (gp != null && (gp.startButton.wasPressedThisFrame || gp.buttonEast.wasPressedThisFrame))) Resume();
+                else if (Pressed(kb, Key.R)) RestartRoom();
+            }
+            else if (mode == Mode.Ending)
+            {
+                if (Pressed(kb, Key.Enter) || (gp != null && gp.startButton.wasPressedThisFrame)) StartGame(true);
+            }
+            else if (mode == Mode.Playing)
+            {
+                PlayingUpdate(dt, kb, gp);
+            }
+
+            if (room != null)
+            {
+                if (mode != Mode.Playing && mode != Mode.Paused) player.Move(Vector3.zero, room, dt);
+                Evaluate(mode == Mode.Playing ? dt : 0f);
+                room.UpdateVisuals(track, padCell, onPad && simultaneous);
+                DrawBeams();
+                dream.Tick(room, player.transform.position, live, ghost, mode == Mode.Title);
+                iso.titleDrift = mode == Mode.Title || mode == Mode.Ending;
+                iso.Tick(dt, player.transform.position);
+            }
+        }
+
+        static bool Pressed(Keyboard kb, Key k) => kb != null && kb[k].wasPressedThisFrame;
+        static bool Held(Keyboard kb, Key k) => kb != null && kb[k].isPressed;
+
+        void PlayingUpdate(float dt, Keyboard kb, Gamepad gp)
+        {
+            roomTime += dt;
+            totalTime += dt;
+
+            if (Pressed(kb, Key.Escape) || (gp != null && gp.startButton.wasPressedThisFrame))
+            {
+                mode = Mode.Paused;
+                return;
+            }
+
+            // ---- 이동 ----
+            Vector2 mv = Vector2.zero;
+            if (kb != null)
+            {
+                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) mv.y += 1;
+                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) mv.y -= 1;
+                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) mv.x += 1;
+                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) mv.x -= 1;
+            }
+            if (gp != null && gp.leftStick.ReadValue().sqrMagnitude > 0.04f) mv = gp.leftStick.ReadValue();
+            player.Move(iso.Planar(mv), room, dt);
+
+            // ---- 포커스 ----
+            focus = FindFocus();
+
+            // ---- 상호작용 / 회전 ----
+            bool interact = Pressed(kb, Key.E) || Pressed(kb, Key.Space) || (gp != null && (gp.buttonSouth.wasPressedThisFrame || gp.rightTrigger.wasPressedThisFrame));
+            bool rotBack = Pressed(kb, Key.Q) || (gp != null && (gp.buttonWest.wasPressedThisFrame || gp.leftTrigger.wasPressedThisFrame));
+            if (interact) Interact(focus, +1);
+            else if (rotBack) Interact(focus, -1);
+
+            // ---- 시간 트랙 ----
+            if (Pressed(kb, Key.Tab) || (gp != null && gp.rightShoulder.wasPressedThisFrame)) ToggleTrack();
+
+            // ---- 되돌리기 (짧게: 마지막 안정 상태 / 길게: 방 초기화) ----
+            bool rHeld = Held(kb, Key.R) || (gp != null && gp.selectButton.isPressed);
+            if (rHeld)
+            {
+                if (rDownTime < 0f) { rDownTime = 0f; resetFired = false; }
+                rDownTime += dt;
+                resetHold = Mathf.Clamp01((rDownTime - 0.15f) / 0.65f);
+                if (rDownTime >= 0.8f && !resetFired)
+                {
+                    resetFired = true;
+                    RestartRoom();
+                }
+            }
+            else
+            {
+                if (rDownTime >= 0f && rDownTime < 0.35f && !resetFired) Undo();
+                rDownTime = -1f;
+                resetHold = 0f;
+            }
+
+            // ---- 카메라 ----
+            if (Pressed(kb, Key.Z)) iso.RotateQuarter(-1);
+            if (Pressed(kb, Key.C)) iso.RotateQuarter(+1);
+            var ms = Mouse.current;
+            if (ms != null)
+            {
+                float wheel = ms.scroll.ReadValue().y;
+                if (Mathf.Abs(wheel) > 0.01f) iso.Zoom(Mathf.Sign(wheel) * 0.1f);
+                if (ms.middleButton.wasPressedThisFrame) iso.RotateQuarter(+1);
+            }
+            if (gp != null)
+            {
+                stickCooldown -= dt;
+                var rs = gp.rightStick.ReadValue();
+                if (stickCooldown <= 0f && Mathf.Abs(rs.x) > 0.7f) { iso.RotateQuarter(rs.x > 0 ? 1 : -1); stickCooldown = 0.35f; }
+                if (Mathf.Abs(rs.y) > 0.3f) iso.Zoom(rs.y * dt * 1.2f);
+            }
+
+            // ---- 힌트 ----
+            if (Pressed(kb, Key.H) || (gp != null && gp.buttonNorth.wasPressedThisFrame))
+            {
+                hintForced = !hintForced;
+                if (hintForced) hintUsed = true;
+            }
+            idleTimer += dt;
+            hintLevel = solved ? 0 : idleTimer > 120f ? 2 : idleTimer > 60f ? 1 : 0;
+            if (hintLevel > 0) hintUsed = true;
+
+            // ---- 출구 ----
+            if (solved && room.IsExit(Room.Grid(player.transform.position.x, player.transform.position.z)))
+                StartCoroutine(CompleteRoom());
+        }
+
+        Device FindFocus()
+        {
+            Device best = null;
+            float bestScore = float.MaxValue;
+            var pp = player.transform.position;
+            foreach (var d in room.Devices)
+            {
+                if (!d.Interactable) continue;
+                var to = new Vector3(d.pos.x - pp.x, 0, d.pos.y - pp.z);
+                float dist = to.magnitude;
+                if (dist > 1.65f) continue;
+                float score = dist - 0.45f * Vector3.Dot(player.Facing, to.normalized);
+                if (score < bestScore) { bestScore = score; best = d; }
+            }
+            return best;
+        }
+
+        void Interact(Device d, int step)
+        {
+            if (d == null) return;
+            switch (d.kind)
+            {
+                case DeviceKind.Source:
+                    if (step < 0) return;
+                    PushUndo();
+                    d.on = !d.on;
+                    if (d.on) sfx.SourceOn(); else sfx.SourceOff();
+                    break;
+                case DeviceKind.Mirror:
+                case DeviceKind.Splitter:
+                    if (!d.rotatable) { sfx.Denied(); Toast("고정 거울은 돌릴 수 없습니다"); return; }
+                    PushUndo();
+                    room.Rotate(d, step);
+                    sfx.Rotate();
+                    break;
+                case DeviceKind.Mass:
+                    if (!d.rotatable) { sfx.Denied(); Toast("별은 움직일 수 없습니다"); return; }
+                    if (!MoveMass(d, step)) { sfx.Denied(); Toast(step > 0 ? "그쪽으로는 밀 수 없습니다" : "당길 공간이 없습니다"); return; }
+                    sfx.Undo();
+                    break;
+                case DeviceKind.RecordPanel:
+                    if (step < 0) return;
+                    if (track.state == TimeTrack.State.Recording)
+                    {
+                        track.StopRecord();
+                        sfx.RecordStop();
+                        Toast(track.HasTrack ? $"기록 완료 · {track.length:0.0}초 — Tab으로 재생" : "기록이 너무 짧습니다");
+                    }
+                    else
+                    {
+                        track.BeginRecord(live);
+                        trackUsed = true;
+                        sfx.RecordStart();
+                        Toast("기록 중… 거울을 돌려도 함께 기록됩니다 (최대 5초, E로 종료)", 3f);
+                    }
+                    idleTimer = 0f;
+                    break;
+            }
+            Recompute();
+        }
+
+        /// <summary>중력체를 E = 밀기, Q = 당기기. 플레이어와 질량체를 잇는 주축 방향으로 한 칸.</summary>
+        bool MoveMass(Device d, int step)
+        {
+            var pp = player.transform.position;
+            float dx = d.pos.x - pp.x, dz = d.pos.y - pp.z;
+            var dir = Mathf.Abs(dx) >= Mathf.Abs(dz) ? new Vector2Int(dx > 0 ? 1 : -1, 0) : new Vector2Int(0, dz > 0 ? 1 : -1);
+            var target = step > 0 ? d.pos + dir : d.pos - dir;
+            if (!room.CanHoldMass(target)) return false;
+            Vector3? newPlayer = null;
+            if (PlayerOverlaps(pp, target))
+            {
+                if (step > 0) return false;
+                var back = target - dir;            // 당기면 플레이어가 한 칸 물러난다
+                if (!room.IsWalkable(back)) return false;
+                newPlayer = Room.ToWorld(back);
+            }
+            PushUndo();
+            room.MoveDevice(d, target);
+            if (newPlayer.HasValue) player.transform.position = newPlayer.Value;
+            return true;
+        }
+
+        static bool PlayerOverlaps(Vector3 pp, Vector2Int cell)
+        {
+            float r = PlayerAvatar.Radius;
+            return Mathf.Abs(pp.x - cell.x) < 0.5f + r && Mathf.Abs(pp.z - cell.y) < 0.5f + r;
+        }
+
+        /// <summary>되돌리기 후 질량체와 겹치면 가장 가까운 빈 칸으로 비켜선다.</summary>
+        void EnsurePlayerFree()
+        {
+            var pp = player.transform.position;
+            if (room.IsWalkableWorld(pp, PlayerAvatar.Radius)) return;
+            var c = Room.Grid(pp.x, pp.z);
+            for (int rr = 0; rr <= 3; rr++)
+            for (int x = -rr; x <= rr; x++)
+            for (int y = -rr; y <= rr; y++)
+            {
+                var p = c + new Vector2Int(x, y);
+                if (room.IsWalkable(p)) { player.transform.position = Room.ToWorld(p); return; }
+            }
+        }
+
+        void ToggleTrack()
+        {
+            idleTimer = 0f;
+            switch (track.state)
+            {
+                case TimeTrack.State.Empty:
+                    sfx.Denied();
+                    Toast(HasRecordPanel() ? "기록된 빛 트랙이 없습니다 — 기록 패널에서 E" : "이 방에는 기록 패널이 없습니다");
+                    break;
+                case TimeTrack.State.Recording:
+                    track.StopRecord();
+                    sfx.RecordStop();
+                    Toast($"기록 완료 · {track.length:0.0}초");
+                    break;
+                case TimeTrack.State.Recorded:
+                    track.Play();
+                    sfx.PlayTrack();
+                    break;
+                case TimeTrack.State.Playing:
+                    track.Stop();
+                    sfx.StopTrack();
+                    break;
+            }
+        }
+
+        bool HasRecordPanel()
+        {
+            foreach (var d in room.Devices) if (d.kind == DeviceKind.RecordPanel) return true;
+            return false;
+        }
+
+        void PushUndo()
+        {
+            undo.Push(room.Snapshot());
+            if (undo.Count > 64)
+            {
+                var arr = undo.ToArray();
+                undo.Clear();
+                for (int i = 31; i >= 0; i--) undo.Push(arr[i]);
+            }
+        }
+
+        void Undo()
+        {
+            if (undo.Count == 0) { Toast("되돌릴 동작이 없습니다 (길게 누르면 방 초기화)"); return; }
+            room.Restore(undo.Pop());
+            EnsurePlayerFree();
+            sfx.Undo();
+            Recompute();
+        }
+
+        // ==============================================================
+        // 퍼즐 판정: 모든 수신기가 '동시에' 조건 세기 이상으로 hold초 유지
+        // ==============================================================
+        void Evaluate(float dt)
+        {
+            var before = track.state;
+            if (track.Tick(dt))
+            {
+                if (before == TimeTrack.State.Recording)
+                {
+                    sfx.RecordStop();
+                    Toast($"기록 완료 · {track.length:0.0}초 — Tab으로 재생");
+                }
+                else sfx.StopTrack();
+            }
+            ghost = track.Current;
+
+            bool allLit = room.receivers.Count > 0;
+            foreach (var r in room.receivers)
+            {
+                r.liveIntensity = live.Hit(r.id);
+                r.ghostIntensity = ghost != null ? ghost.Hit(r.id) : 0f;
+                bool raw = Mathf.Max(r.liveIntensity, r.ghostIntensity) >= r.threshold - 0.001f;
+                bool now = raw;
+                if (now && !r.lit) sfx.ReceiverOn(r.receiverIndex, r.ghostIntensity > r.liveIntensity);
+                else if (!now && r.lit && dt > 0f) sfx.ReceiverOff();
+                r.lit = now;
+                if (!now && !r.observed) allLit = false;
+            }
+
+            // 동시성: 점등된 관측 수신기들의 신호가 관측대에 같은 순간 도착해야 한다 (= 거리가 같다)
+            var pp = player.transform.position;
+            padCell = Room.Grid(pp.x, pp.z);
+            onPad = room.IsPad(padCell);
+            observedLit = 0;
+            simSpread = 0f;
+            simultaneous = true;
+            if (room.HasObservers)
+            {
+                float mn = float.MaxValue, mx = 0f;
+                foreach (var r in room.receivers)
+                {
+                    if (!r.observed || !r.lit) continue;
+                    observedLit++;
+                    float dist = Vector2.Distance(r.pos, padCell);
+                    mn = Mathf.Min(mn, dist); mx = Mathf.Max(mx, dist);
+                }
+                simSpread = observedLit > 0 ? mx - mn : 0f;
+                simultaneous = observedLit >= Mathf.Max(2, room.data.minObserved) && simSpread <= SimTolerance;
+                if (!(onPad && simultaneous)) allLit = false;
+            }
+
+            if (solved) return;
+            if (allLit) holdTimer += dt;
+            else holdTimer = 0f;
+
+            if (allLit && holdTimer >= room.data.hold)
+            {
+                solved = true;
+                room.OpenDoor();
+                sfx.DoorOpen();
+                Toast("문이 열렸습니다 — 빛나는 출구로", 3f);
+                LogMetrics();
+            }
+        }
+
+        void DrawBeams()
+        {
+            beams.Begin();
+            if (mode != Mode.Title)
+            {
+                beams.DrawLive(live);
+                if (preview != null) beams.DrawPreview(preview);
+                if (ghost != null) beams.DrawGhost(ghost);
+                else if (track.state == TimeTrack.State.Recorded) beams.DrawGhost(track.Last, 0.22f);
+
+                if (focus != null && mode == Mode.Playing) beams.DrawFocus(new Vector3(focus.pos.x, 0, focus.pos.y));
+                if (room.HasObservers) DrawSignals();
+
+                if (mode == Mode.Playing && (hintLevel >= 1 || hintForced)) DrawHintLink();
+            }
+            else beams.DrawLive(live);
+            beams.End();
+        }
+
+        /// <summary>
+        /// 관측 신호: 점등된 관측 수신기가 같은 순간 (방 기준 동기화) 신호 고리를 내보낸다.
+        /// 고리는 일정한 속도로 퍼지므로, 거리가 같은 자리에서만 동시에 도착한다.
+        /// </summary>
+        void DrawSignals()
+        {
+            const float period = 2.2f, speed = 3.2f;
+            float t = Time.time;
+            float maxR = Mathf.Max(room.Width, room.Height) * 1.2f;
+            var pp = player.transform.position;
+            foreach (var r in room.receivers)
+            {
+                if (!r.observed || !r.lit) continue;
+                var c = new Vector3(r.pos.x, 0.08f, r.pos.y);
+                float distToPlayer = Vector2.Distance(r.pos, padCell);
+                for (int k = 0; k < 4; k++)
+                {
+                    float age = Mathf.Repeat(t, period) + k * period;
+                    float rad = age * speed;
+                    if (rad > maxR) continue;
+                    float a = Mathf.Clamp01(1f - rad / maxR) * 0.8f;
+                    // 플레이어에게 도달하는 순간 밝게 번쩍
+                    float hit = Mathf.Clamp01(1f - Mathf.Abs(rad - distToPlayer) * 2.5f);
+                    beams.DrawRing(c, rad, new Color(Art.Signal.r, Art.Signal.g, Art.Signal.b, a * (0.45f + 0.55f * hit)), 0.03f + 0.03f * hit);
+                }
+            }
+            // 관측대 위: 도착 시차 표시 고리
+            if (onPad && observedLit >= 1)
+            {
+                var c = new Vector3(padCell.x, 0.1f, padCell.y);
+                Color col = simultaneous ? Art.Signal : new Color(1f, 0.55f, 0.5f, 0.8f);
+                beams.DrawRing(c, 0.42f + 0.03f * Mathf.Sin(t * 5f), col, 0.05f);
+            }
+        }
+
+        /// <summary>힌트 1단계: 꺼진 목표 수신기와 가장 가까운 조작 가능 장치를 약하게 잇는다.</summary>
+        void DrawHintLink()
+        {
+            Device target = null;
+            foreach (var r in room.receivers) if (!r.lit) { target = r; break; }
+            if (target == null) return;
+            Device near = null;
+            float best = float.MaxValue;
+            foreach (var d in room.Devices)
+            {
+                if (!d.Interactable || d.kind == DeviceKind.RecordPanel) continue;
+                float dd = (d.pos - target.pos).sqrMagnitude;
+                if (dd < best) { best = dd; near = d; }
+            }
+            if (near != null)
+                beams.DrawHint(new Vector3(target.pos.x, 0, target.pos.y), new Vector3(near.pos.x, 0, near.pos.y));
+        }
+
+        // ==============================================================
+        // 측정 (방별 재시작 횟수, 체류 시간, 힌트 노출, 트랙 사용 여부)
+        // ==============================================================
+        [System.Serializable]
+        class MetricRow
+        {
+            public int room;
+            public string name;
+            public float seconds;
+            public int restarts;
+            public bool hintShown;
+            public bool trackUsed;
+            public string at;
+        }
+
+        void LogMetrics()
+        {
+            try
+            {
+                var row = new MetricRow
+                {
+                    room = roomIndex,
+                    name = room.data.name,
+                    seconds = Mathf.Round(roomTime * 10f) / 10f,
+                    restarts = restarts,
+                    hintShown = hintUsed,
+                    trackUsed = trackUsed,
+                    at = System.DateTime.Now.ToString("s"),
+                };
+                File.AppendAllText(Path.Combine(Application.persistentDataPath, "lumen_metrics.jsonl"), JsonUtility.ToJson(row) + "\n");
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogWarning("[LUMEN] metrics write failed: " + e.Message);
+            }
+        }
+
+        public Vector3 WorldOf(Device d, float y) => new Vector3(d.pos.x, y, d.pos.y);
+        public Vector3 PlayerPos => player.transform.position;
+        public Camera Cam => iso.cam;
+    }
+}
